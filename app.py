@@ -238,7 +238,7 @@ def show_result(pred):
                 help="Latest financial statement for the ticker in the training data. "
                      "With no ticker, typical values are used.")
     rank = pred.percentile if pred.percentile is not None else 50
-    tilt = ("among the more bullish" if rank >= 80 else "among the more bearish" if rank <= 20
+    tilt = ("among the more bullish of" if rank >= 80 else "among the more bearish of" if rank <= 20
             else "in the middle of")
     auc = (predictor.bundle.get("cv_metrics") or {}).get("pooled", {}).get("auc", 0.53)
     st.info(f"**Verdict:** this call scores {tilt} the past calls. The model's out-of-sample "
