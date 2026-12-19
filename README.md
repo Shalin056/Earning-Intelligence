@@ -13,13 +13,13 @@ Pick a sample earnings call, click **Analyze**, and see how the model reads it.
 next-3-day return relative to the S&P 500, beyond what the reported financials already say?
 
 **Answer from 3,535 real S&P 500 earnings calls (2021–2025):** a little, but only a little.
-The selected model reaches an out-of-sample **ROC-AUC of 0.533 (95% CI 0.512–0.554)**
+The selected model reaches an out-of-sample **ROC-AUC of 0.539 (95% CI 0.517–0.559)**
 under walk-forward validation. That's significantly better than a coin flip (p < 0.001), and calls
-in its most bullish decile outperformed the most bearish decile by **+1.47 pp** over 3 days
-(p = 0.004, before trading costs). Call language carries at least as much signal as the
-reported financials, but the gap between them isn't statistically significant, and
-regularised logistic regression beats gradient boosting. Both are typical of a market
-that prices earnings news quickly.
+in its most bullish decile outperformed the most bearish decile by **+1.73 pp** over 3 days
+(p = 0.001, before trading costs). Call language carries more signal than the reported
+financials (0.538 vs 0.520 AUC), though the gap is only borderline significant once you account
+for testing eight comparisons, and regularised logistic regression beats gradient boosting.
+Both are typical of a market that prices earnings news quickly.
 
 > Personal continuation of a team capstone (FSE 570, Arizona State University, Spring 2026).
 > See [Acknowledgements](#acknowledgements) for what came from the original team project
@@ -56,32 +56,40 @@ All numbers are produced by `python ecrie.py evaluate`; the full report is
 
 | Feature set | Logistic regression | XGBoost |
 |---|---|---|
-| Financial only | 0.524 [0.503, 0.545] | 0.503 [0.482, 0.522] |
-| Text/sentiment only | **0.534** [0.513, 0.555] | 0.521 [0.501, 0.543] |
-| Financial + text | **0.534** [0.513, 0.554] | 0.516 [0.495, 0.537] |
-| + FinBERT embedding (16 PCA comps) | 0.533 [0.512, 0.554] ← *selected* | 0.516 [0.496, 0.537] |
-| + FinBERT embedding (raw 768 dims) | n/a | 0.523 [0.502, 0.545] |
+| Financial only | 0.520 [0.500, 0.540] | 0.499 [0.479, 0.519] |
+| Text/sentiment only | 0.538 [0.518, 0.558] | 0.525 [0.504, 0.546] |
+| Financial + text | 0.538 [0.517, 0.558] | 0.516 [0.496, 0.537] |
+| + FinBERT embedding (16 PCA comps) | **0.539** [0.517, 0.559] ← *selected* | 0.515 [0.494, 0.536] |
+| + FinBERT embedding (raw 768 dims) | n/a | 0.523 [0.502, 0.544] |
 
 *Pooled out-of-fold ROC-AUC [95% bootstrap CI], 5-fold walk-forward CV, 3,150 out-of-fold predictions.*
 
 **What I take from it**
 
 1. **There is a small, statistically real signal.** The selected model's CI excludes 0.5.
-   Text features now edge out financials (+0.010 AUC), but no feature set beats the
-   financial-only baseline by a statistically significant margin (paired DeLong tests,
-   all p > 0.24), so "language beats financials" isn't proven. They're comparable.
+   Adding call language to the financials lifts AUC by +0.018 (paired DeLong p ≈ 0.047).
+   That's one of eight comparisons against the baseline, so after a multiple-testing
+   correction it's borderline, not proven. Financials alone barely beat a coin flip
+   (CI lower bound 0.500).
 2. **Model complexity doesn't help.** XGBoost underperforms logistic regression on every
    feature set. With this little signal, flexible models fit noise.
-3. **A single train/test split is misleading.** The same model scores 0.540 on the original
-   project's single chronological 70/30 split, identical to the financial-only baseline, while
-   5-fold walk-forward CV separates them. One 300-to-1,000-row test window moves AUC by ±0.03
+3. **A single train/test split is misleading.** On the original project's single chronological
+   70/30 split the two models' confidence intervals overlap almost completely (0.546 vs 0.537),
+   while 5-fold walk-forward CV separates them. One 300-to-1,000-row test window moves AUC by ±0.03
    on its own, which is why the headline number here is the walk-forward one.
 4. **Raw scores are overconfident.** Calibration on out-of-fold predictions has a slope of
    ~0.12, so the dashboard shows Platt-calibrated probabilities (which stay near 50%) and
    ranks each call against historical calls.
 5. **Data bugs mattered more than model choice.** Fixing the two text-pipeline bugs below
-   lifted text-only AUC from 0.526 to 0.534 and the decile spread from +1.11 to +1.47 pp.
+   lifted text-only AUC from 0.526 to 0.534 and the decile spread from +1.11 to +1.47 pp
+   (measured before the leak fix in point 6).
    Swapping learners never moved it that much.
+
+6. **A subtle leak, now fixed, was flattering the financial features.** The financial
+   columns used to be clipped, median-filled and scaled on every date at once, so the test
+   period helped shape the training features. Those steps now run inside the model pipeline
+   on each training fold. Financial-only AUC fell from 0.524 to 0.520; the text-based models
+   were unaffected or slightly better.
 
 ### Text-pipeline bugs fixed in this version
 
@@ -103,8 +111,9 @@ so `mgmt_`/`analyst_` sentiment and their divergence are real features instead o
   (`LEAK_COLUMNS` in [`src/models/pipeline.py`](src/models/pipeline.py) + a test enforcing it).
 - **Walk-forward folds cut by date**, never shuffled. Same-day calls never straddle a fold,
   and an **embargo** drops training rows whose 3-day return window overlaps the test period.
-- **All fitted preprocessing** (median imputation, scaling, the embedding PCA) lives inside a
-  scikit-learn `Pipeline` and is re-fitted on every training fold.
+- **All fitted preprocessing** (outlier clipping, median imputation, scaling, the embedding PCA)
+  lives inside a scikit-learn `Pipeline` and is re-fitted on every training fold. The data
+  pipeline before it only does per-company forward fills, which use earlier filings only.
 - **Model choice is a pre-declared ladder**, not "best of N after peeking": try XGBoost + FinBERT
   first, then fall back to simpler models, and take the first one that passes the gate
   (AUC ≥ 0.52 *and* 95% CI excluding 0.5).

@@ -24,7 +24,7 @@ sound) predict whether the stock does better or worse than the overall market (t
 S&P 500) over the next 3 trading days?
 
 **The answer from 3,535 real calls:** a little. The model is right more often than a coin
-flip in a statistically reliable way (AUC 0.533, where 0.5 is a coin flip), but the edge
+flip in a statistically reliable way (AUC 0.539, where 0.5 is a coin flip), but the edge
 is small. Markets absorb earnings news quickly, so there isn't much left to predict.
 
 **What makes the project trustworthy** is not the score but the process: no peeking at
@@ -46,7 +46,7 @@ flowchart TD
     subgraph S2["2. Preprocess"]
         B1["Clean text<br/>remove boilerplate"]
         B2["Split speakers<br/>management vs analysts"]
-        B3["Normalise financials<br/>compute ratios"]
+        B3["Financial ratios<br/>fill gaps per company"]
         B4["Align each call with the<br/>financials known BEFORE it<br/>and prices AFTER it"]
         B5["Quality report"]
     end
@@ -110,7 +110,7 @@ Code: [`src/data_collection/`](../src/data_collection/)
 |---|---|
 | `clean` | Removes junk such as "this call is being recorded" lines and odd spacing, but keeps one speaker per paragraph. |
 | `segment` | Works out **who is speaking**. Everything managers say (prepared remarks *and* their answers) becomes *management text*; the analysts' questions become *analyst text*. The Q&A starts where the operator hands over to the first analyst. |
-| `normalize` | Cleans the financial statements and computes ratios such as profit margin, debt-to-equity and return on assets. |
+| `normalize` | Computes ratios such as profit margin, debt-to-equity and return on assets from the raw dollar amounts, and carries each company's last known value forward to fill gaps. It does **not** clip or scale anything: those steps learn from the data, so they happen later, inside the model, on each training period only. |
 | `align` | Matches every call to the **latest financial statement published before the call** and to the stock prices **just before and 3 trading days after** it. Calls that can't be matched are dropped (6,869 → 3,535). |
 | `quality` | Writes a report: missing values, outliers, how many calls survived each step. |
 
@@ -141,7 +141,9 @@ only, both, with and without FinBERT's meaning vector; logistic regression vs XG
 They're tested with **walk-forward validation**: sort the calls by date, train on the past,
 test on the next period, move forward, repeat 5 times. That mimics real life, where you
 only ever know the past. An **embargo** removes training calls whose 3-day window overlaps
-the test period, so nothing leaks across the boundary.
+the test period, so nothing leaks across the boundary. Anything that learns from the data
+(clipping extreme values, filling gaps with medians, scaling, compressing the FinBERT vector)
+is re-learned from each training period alone, so the test period never shapes it.
 
 Every score gets a **95% confidence interval** (by re-sampling the results 2,000 times),
 and setups are compared with a **DeLong test** (is the difference real, or luck?).
@@ -254,7 +256,7 @@ about 2.7 GB; the app uses about 0.9 GB.
 |---|---|
 | Future information in the features | A leakage test fails and the agent stops the run (rebuilding can't fix a code bug). |
 | Financial statement older than 120 days | Kept, but counted and reported as "stale" (586 calls, mostly 2022–2023). |
-| Missing or infinite feature values | Replaced with the training median; extreme values are clipped. |
+| Missing or infinite feature values | Replaced with the training median; extreme values are clipped to the training 1st / 99th percentile. Both are learned from the training period only. |
 | Too few dates for 5 walk-forward folds | Clear error instead of silently empty folds. |
 | A training window where every call has the same outcome | Clear error instead of a crash inside the model. |
 | Confidence interval with only one outcome class | Clear error (it used to crash with an IndexError). |
@@ -269,7 +271,7 @@ All of these have automated tests in [`tests/`](../tests/).
 | Term | Meaning |
 |---|---|
 | **Abnormal return** | Stock return minus market (S&P 500) return over the same days. Removes "the whole market went up" from the picture. |
-| **AUC** | How well a model ranks winners above losers. 0.5 = coin flip, 1.0 = perfect. 0.533 is small but real. |
+| **AUC** | How well a model ranks winners above losers. 0.5 = coin flip, 1.0 = perfect. 0.539 is small but real. |
 | **Confidence interval (CI)** | The range the true score probably lies in. If the whole range is above 0.5, the signal is unlikely to be luck. |
 | **Walk-forward validation** | Train on the past, test on the next period, step forward. The honest way to test anything time-based. |
 | **Embargo** | A gap between training and test data so overlapping return windows can't leak information. |

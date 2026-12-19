@@ -65,3 +65,14 @@ def test_select_config_follows_ladder_not_best_score():
     failing = {k: {"pooled": {"auc": v, "ci_low": 0.4}} for k, v in
                zip(CANDIDATE_LADDER, [0.50, 0.515, 0.51, 0.505])}
     assert select_config(failing) == (CANDIDATE_LADDER[1], False)
+
+
+def test_feature_builder_learns_clipping_from_training_rows_only():
+    import pandas as pd
+
+    train = pd.DataFrame({"financial_x": np.arange(101, dtype=float)})   # 0 .. 100
+    test = pd.DataFrame({"financial_x": [1e12, -1e12, np.nan]})
+    fb = FeatureBuilder(("financial_x",), (), None).fit(train)
+    x = fb.transform(test)[:, 0]
+    assert x[0] == 99.0 and x[1] == 1.0   # clipped to the training 1st / 99th percentile
+    assert x[2] == 50.0                   # missing -> training median

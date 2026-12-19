@@ -1,6 +1,10 @@
 """
-Phase 2C: Financial Data Normalization
-Normalizes financial statement data for ML modeling
+Phase 2C: Financial data preparation.
+
+Builds the financial ratios from raw dollar values and forward-fills each
+company's gaps. It deliberately does NOT clip, median-fill or scale: those
+steps learn from the data, so they run inside the model pipeline on each
+training fold (see src/models/pipeline.py) to keep the evaluation honest.
 """
 
 import pandas as pd
@@ -8,7 +12,6 @@ import numpy as np
 from pathlib import Path
 from datetime import datetime
 import sys
-from sklearn.preprocessing import StandardScaler, RobustScaler
 import json
 from tqdm import tqdm
 import warnings
@@ -33,16 +36,11 @@ class FinancialNormalizer:
         self.log_file = LOGS_DIR / 'preprocessing' / 'financial_normalization.log'
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
         
-        # Scalers for different feature types
-        self.standard_scaler = StandardScaler()  # For normally distributed features
-        self.robust_scaler = RobustScaler()      # For features with outliers
-        
         self.normalization_stats = {
             'total_records': 0,
             'successfully_normalized': 0,
             'records_with_missing_values': 0,
-            'features_normalized': 0,
-            'outliers_detected': 0
+            'features_normalized': 0
         }
     
     def load_financial_features(self):
@@ -108,158 +106,42 @@ class FinancialNormalizer:
         
         return feature_categories
     
-    def handle_missing_values(self, df, feature_cols):
+    def fill_missing_values(self, df, feature_cols):
         """
-        Handle missing values in financial data
-        
-        Strategy:
-        1. Forward fill within same company (carry forward last known value)
-        2. Fill remaining with industry median
-        3. Fill any remaining with 0
+        Carry each company's last known value forward (uses earlier filings only).
+
+        Gaps that remain are left empty on purpose: the model pipeline fills them
+        with medians learned on each training fold, so no value from a later
+        date can leak into an earlier call.
         """
-        df_filled = df.copy()
-        
+        df_filled = df.sort_values(['Ticker', 'Date']).copy()
         missing_before = df_filled[feature_cols].isnull().sum().sum()
-        
+        df_filled[feature_cols] = df_filled.groupby('Ticker')[feature_cols].ffill()
+        missing_after = df_filled[feature_cols].isnull().sum().sum()
+
         print("🔧 HANDLING MISSING VALUES:")
         print(f"   Missing values before: {missing_before:,}")
-        
-        # Sort by Ticker and Date for forward fill
-        df_filled = df_filled.sort_values(['Ticker', 'Date'])
-        
-        # Method 1: Forward fill within same ticker
-        for col in feature_cols:
-            df_filled[col] = df_filled.groupby('Ticker')[col].transform(lambda x: x.ffill())
-        
-        missing_after_ffill = df_filled[feature_cols].isnull().sum().sum()
-        print(f"   After forward fill: {missing_after_ffill:,}")
-        
-        # Method 2: Fill with median
-        for col in feature_cols:
-            median_value = df_filled[col].median()
-            df_filled[col] = df_filled[col].fillna(median_value)
-        
-        missing_after_median = df_filled[feature_cols].isnull().sum().sum()
-        print(f"   After median fill: {missing_after_median:,}")
-        
-        # Method 3: Fill any remaining with 0
-        df_filled[feature_cols] = df_filled[feature_cols].fillna(0)
-        
-        missing_final = df_filled[feature_cols].isnull().sum().sum()
-        print(f"   Final missing values: {missing_final:,}")
+        print(f"   After forward fill within each company: {missing_after:,} (left for the model pipeline)")
         print()
-        
         self.normalization_stats['records_with_missing_values'] = len(df) - len(df.dropna(subset=feature_cols))
-        
         return df_filled
-    
-    def detect_outliers(self, df, feature_cols, threshold=3):
-        """
-        Detect outliers using Z-score method
-        """
-        outlier_counts = {}
-        
-        for col in feature_cols:
-            # Calculate Z-scores
-            mean = df[col].mean()
-            std = df[col].std()
-            
-            if std > 0:
-                z_scores = np.abs((df[col] - mean) / std)
-                outliers = (z_scores > threshold).sum()
-                outlier_counts[col] = outliers
-        
-        total_outliers = sum(outlier_counts.values())
-        self.normalization_stats['outliers_detected'] = total_outliers
-        
-        print("🔍 OUTLIER DETECTION:")
-        print(f"   Total outliers detected (Z > {threshold}): {total_outliers:,}")
-        
-        # Show top 5 features with most outliers
-        if outlier_counts:
-            top_outliers = sorted(outlier_counts.items(), key=lambda x: x[1], reverse=True)[:5]
-            print(f"\n   Features with most outliers:")
-            for feature, count in top_outliers:
-                print(f"      {feature}: {count} outliers ({count/len(df)*100:.1f}%)")
-        
-        print()
-        
-        return outlier_counts
-    
+
     def normalize_features(self, df, feature_categories):
         """
-        Normalize features using appropriate scaling methods
+        Prepare the financial features without using information from other dates.
+
+        Clipping extreme values, filling gaps and scaling all learn from the data
+        (percentiles, medians, spreads). Doing them here, on every date at once,
+        would let the test period shape the training features. They now happen
+        inside the model pipeline (src/models/pipeline.py), fitted on each
+        training fold only. This step just forward-fills within each company.
         """
-        df_normalized = df.copy()
-        
-        print("="*60)
-        print("🔄 NORMALIZING FEATURES")
-        print("="*60)
-        print()
-        
-        # Get all financial features
         all_features = feature_categories['all_features']
-        
-        # Handle missing values first
-        df_normalized = self.handle_missing_values(df_normalized, all_features)
-        
-        # Detect outliers
-        outlier_counts = self.detect_outliers(df_normalized, all_features)
-        
-        # Normalize features
-        print("📊 APPLYING NORMALIZATION:")
-
-        # Step 1: Winsorise at 1st/99th percentile per feature
-        # This handles the 2,300 detected outliers before scaling.
-        # We clip rather than remove so no rows are lost.
-        print("   Step 1: Clipping outliers at 1st/99th percentile (winsorisation)")
-        clip_stats = {}
-        for col in all_features:
-            p01 = df_normalized[col].quantile(0.01)
-            p99 = df_normalized[col].quantile(0.99)
-            clipped = df_normalized[col].clip(lower=p01, upper=p99)
-            n_clipped = (df_normalized[col] != clipped).sum()
-            if n_clipped > 0:
-                clip_stats[col] = int(n_clipped)
-            df_normalized[col] = clipped
-        total_clipped = sum(clip_stats.values())
-        print(f"   Values clipped: {total_clipped:,} across {len(clip_stats)} features")
-        print()
-
-        # Step 2: RobustScaler (median / IQR) — now works on clean data
-        print(f"   Step 2: RobustScaler for all {len(all_features)} features")
-        print(f"   Method: (X - median) / IQR")
-        print()
-
-        # Fit and transform
-        feature_values = df_normalized[all_features].values
-        normalized_values = self.robust_scaler.fit_transform(feature_values)
-
-        # Replace original values with normalized values
-        df_normalized[all_features] = normalized_values
-
-        # Store clip stats for reporting
-        self.normalization_stats['values_clipped'] = total_clipped
-        
-        # Statistics
-        print("📈 NORMALIZATION STATISTICS:")
-        for i, feature in enumerate(all_features[:5]):  # Show first 5
-            original_mean = df[feature].mean()
-            original_std = df[feature].std()
-            normalized_mean = df_normalized[feature].mean()
-            normalized_std = df_normalized[feature].std()
-            
-            print(f"\n   {feature}:")
-            print(f"      Original: μ={original_mean:.2e}, σ={original_std:.2e}")
-            print(f"      Normalized: μ={normalized_mean:.3f}, σ={normalized_std:.3f}")
-        
-        print(f"\n   ... and {len(all_features) - 5} more features")
-        print()
-        
+        df_ready = self.fill_missing_values(df, all_features)
+        df_ready[all_features] = df_ready[all_features].replace([np.inf, -np.inf], np.nan)
         self.normalization_stats['features_normalized'] = len(all_features)
-        
-        return df_normalized, all_features
-    
+        return df_ready, all_features
+
     def create_derived_ratios(self, df):
         """
         Create financial ratios from RAW (pre-normalization) values.
@@ -353,18 +235,12 @@ class FinancialNormalizer:
             print(f"✅ Normalized features saved: {normalized_path}")
             print(f"   Size: {normalized_path.stat().st_size / (1024*1024):.2f} MB")
             
-            # Save scaler for future use
-            import joblib
-            scaler_path = self.output_dir / 'robust_scaler.pkl'
-            joblib.dump(self.robust_scaler, scaler_path)
-            print(f"✅ Scaler saved: {scaler_path}")
-            
             # Save feature metadata
             metadata = {
                 'original_features': feature_cols,
                 'derived_features': derived_features,
                 'total_features': len(feature_cols) + len(derived_features),
-                'scaler_type': 'RobustScaler',
+                'scaler_type': 'none here; clipping, filling and scaling are fitted per training fold in src/models/pipeline.py',
                 'normalization_date': datetime.now().isoformat()
             }
             
@@ -448,7 +324,6 @@ class FinancialNormalizer:
         print(f"Total features:          {self.normalization_stats['features_normalized']}")
         print()
         print(f"Records with missing:    {self.normalization_stats['records_with_missing_values']}")
-        print(f"Outliers detected:       {self.normalization_stats['outliers_detected']:,}")
         print()
         
         # Save normalized data (derived_features=[] because already in feature_cols)

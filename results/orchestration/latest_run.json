@@ -1,5 +1,5 @@
 {
-  "run_id": "20261218-215417-1eba46",
+  "run_id": "20261219-151418-14eb16",
   "status": "success",
   "rebuild_attempts": 0,
   "use_embeddings": true,
@@ -12,21 +12,21 @@
   "candidate_index": 1,
   "candidate_results": {
     "full_pca_xgb": {
-      "auc": 0.5159204558247298,
-      "ci_low": 0.49581547851683344,
-      "ci_high": 0.5373107845272858,
-      "p_value_vs_random": 0.0704647676161919,
-      "mean_fold_auc": 0.5183273903529769,
-      "std_fold_auc": 0.02474501306429508,
+      "auc": 0.5145564275168552,
+      "ci_low": 0.49434574650197766,
+      "ci_high": 0.5355193470089863,
+      "p_value_vs_random": 0.08895552223888056,
+      "mean_fold_auc": 0.516352705347055,
+      "std_fold_auc": 0.020876922310427592,
       "passed_gate": false
     },
     "full_pca_logreg": {
-      "auc": 0.53348436300221,
-      "ci_low": 0.5121122628137103,
-      "ci_high": 0.554417583659129,
+      "auc": 0.5386011335900394,
+      "ci_low": 0.5174940726836313,
+      "ci_high": 0.5590275548566475,
       "p_value_vs_random": 0.0004997501249375312,
-      "mean_fold_auc": 0.5307466678415558,
-      "std_fold_auc": 0.012426424864013758,
+      "mean_fold_auc": 0.5333259494863494,
+      "std_fold_auc": 0.016796817846203023,
       "passed_gate": true
     }
   },
@@ -42,7 +42,7 @@
   },
   "log": [
     {
-      "time": "2026-12-18T21:54:18",
+      "time": "2026-12-19T15:14:19",
       "node": "check_data",
       "decision": "data passed quality gate",
       "details": {
@@ -56,7 +56,7 @@
       }
     },
     {
-      "time": "2026-12-18T21:54:18",
+      "time": "2026-12-19T15:14:19",
       "node": "check_features",
       "decision": "embeddings usable: full candidate ladder",
       "details": {
@@ -71,18 +71,18 @@
       }
     },
     {
-      "time": "2026-12-18T21:54:27",
+      "time": "2026-12-19T15:14:30",
       "node": "evaluate_candidate",
       "decision": "full_pca_xgb FAILED gate",
       "details": {
-        "auc": 0.5159,
-        "ci_low": 0.4958,
-        "ci_high": 0.5373,
+        "auc": 0.5146,
+        "ci_low": 0.4943,
+        "ci_high": 0.5355,
         "threshold": 0.52
       }
     },
     {
-      "time": "2026-12-18T21:54:27",
+      "time": "2026-12-19T15:14:30",
       "node": "next_candidate",
       "decision": "falling back from full_pca_xgb to full_pca_logreg",
       "details": {
@@ -90,18 +90,18 @@
       }
     },
     {
-      "time": "2026-12-18T21:54:32",
+      "time": "2026-12-19T15:14:37",
       "node": "evaluate_candidate",
       "decision": "full_pca_logreg PASSED gate",
       "details": {
-        "auc": 0.5335,
-        "ci_low": 0.5121,
-        "ci_high": 0.5544,
+        "auc": 0.5386,
+        "ci_low": 0.5175,
+        "ci_high": 0.559,
         "threshold": 0.52
       }
     },
     {
-      "time": "2026-12-18T21:54:33",
+      "time": "2026-12-19T15:14:38",
       "node": "train_final",
       "decision": "trained full_pca_logreg",
       "details": {
@@ -110,7 +110,7 @@
       }
     },
     {
-      "time": "2026-12-18T21:54:33",
+      "time": "2026-12-19T15:14:38",
       "node": "report",
       "decision": "run finished: success",
       "details": {}

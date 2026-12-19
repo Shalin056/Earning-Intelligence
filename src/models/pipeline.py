@@ -9,6 +9,7 @@ cross-validation honest.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -104,7 +105,12 @@ def select_config(results: dict, ladder=CANDIDATE_LADDER) -> tuple[str, bool]:
 
 
 class FeatureBuilder(BaseEstimator, TransformerMixin):
-    """DataFrame -> numeric matrix: clean infinities, median-impute, PCA embeddings."""
+    """
+    DataFrame -> numeric matrix. Everything it learns comes from the training rows only:
+      * the 1st / 99th percentile of each column (extreme values are clipped to them)
+      * the median of each column (fills missing values)
+      * the PCA that compresses the 768-d FinBERT embedding
+    """
 
     def __init__(self, tabular_cols=(), embedding_cols=(), pca_components=None):
         self.tabular_cols = tabular_cols
@@ -123,7 +129,15 @@ class FeatureBuilder(BaseEstimator, TransformerMixin):
 
     def fit(self, X: pd.DataFrame, y=None):
         tab = self._numeric(X, self.tabular_cols)
-        self.medians_ = np.nan_to_num(np.nanmedian(tab, axis=0), nan=0.0) if tab.size else np.array([])
+        self.medians_ = np.array([])
+        self.low_, self.high_ = np.array([]), np.array([])
+        if tab.size:
+            with warnings.catch_warnings():  # an all-empty column gives NaN; handled below
+                warnings.simplefilter("ignore", RuntimeWarning)
+                self.medians_ = np.nan_to_num(np.nanmedian(tab, axis=0), nan=0.0)
+                low, high = np.nanpercentile(tab, [1, 99], axis=0)
+            self.low_ = np.nan_to_num(low, nan=-np.inf)   # no data -> no clipping
+            self.high_ = np.nan_to_num(high, nan=np.inf)
         self.pca_ = None
         if self.embedding_cols and self.pca_components:
             emb = self._fill(self._numeric(X, self.embedding_cols), None)
@@ -148,7 +162,8 @@ class FeatureBuilder(BaseEstimator, TransformerMixin):
     def transform(self, X: pd.DataFrame) -> np.ndarray:
         parts = []
         if self.tabular_cols:
-            parts.append(self._fill(self._numeric(X, self.tabular_cols), self.medians_))
+            tab = np.clip(self._numeric(X, self.tabular_cols), self.low_, self.high_)
+            parts.append(self._fill(tab, self.medians_))
         if self.embedding_cols:
             emb = np.nan_to_num(self._numeric(X, self.embedding_cols), nan=0.0)
             if self.pca_ is not None:
