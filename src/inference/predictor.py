@@ -128,6 +128,11 @@ class Prediction:
     model: dict = field(default_factory=dict)
 
 
+def clean_ticker(ticker: str | None) -> str:
+    """' ibm ' -> 'IBM', so spacing and case never hide a company's financials."""
+    return (ticker or "").strip().upper()
+
+
 class EarningsCallPredictor:
     def __init__(self, bundle_path=MODEL_BUNDLE_PATH, featurizer: TranscriptFeaturizer | None = None):
         self.bundle = joblib.load(bundle_path)
@@ -145,12 +150,13 @@ class EarningsCallPredictor:
         return sorted(self.bundle["ticker_financials"])
 
     def financial_features(self, ticker: str) -> tuple[dict, str | None]:
-        snap = self.bundle["ticker_financials"].get((ticker or "").upper())
+        snap = self.bundle["ticker_financials"].get(clean_ticker(ticker))
         if not snap:
             return {}, None  # pipeline median-imputes missing financials
         return {k: (np.nan if v is None else v) for k, v in snap["values"].items()}, snap["as_of"]
 
     def predict_features(self, features: dict, ticker: str = "", top_k: int = 12) -> Prediction:
+        ticker = clean_ticker(ticker)
         fin, as_of = self.financial_features(ticker)
         row = pd.DataFrame([{**features, **fin}])
         from src.models.train_final import apply_platt
@@ -160,7 +166,7 @@ class EarningsCallPredictor:
         ref = self.bundle.get("oof_reference")
         pct = float(np.searchsorted(ref, raw) / len(ref) * 100) if ref is not None and len(ref) else None
         return Prediction(
-            probability=prob, raw_score=raw, percentile=pct, ticker=(ticker or "").upper(),
+            probability=prob, raw_score=raw, percentile=pct, ticker=ticker,
             financials_as_of=as_of, contributions=self.contributions(row).head(top_k),
             model={"config": self.bundle["config"], "cv": self.bundle.get("cv_metrics"),
                    "training": self.bundle["training"], "gate_passed": self.bundle.get("gate_passed")},

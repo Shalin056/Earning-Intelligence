@@ -196,9 +196,12 @@ def page_analyze():
             text = st.text_area("Transcript text", height=240,
                                 placeholder="Paste a full English earnings-call transcript…")
         else:
-            upload = st.file_uploader("Transcript file (.txt, up to 5 MB)", type=["txt"])
+            upload = st.file_uploader("Transcript file (.txt or .json, up to 5 MB)",
+                                      type=["txt", "json"])
             if upload is not None:
-                text = upload.getvalue().decode("utf-8", errors="replace")
+                from src.inference.input_check import read_upload
+
+                text = read_upload(upload.getvalue())
         picked = st.selectbox("Company ticker (optional, adds its latest financials)",
                               ["(unknown)"] + predictor.known_tickers,
                               help="Only S&P 500 tickers in the training data are listed.")
@@ -283,6 +286,23 @@ def page_backtest():
     tick = st.multiselect("Filter tickers", sorted(oof.ticker.unique()))
     view = oof[oof.ticker.isin(tick)] if tick else oof
 
+    if len(view) < 20:  # too few calls to draw a meaningful calibration curve
+        st.info(f"Only {len(view)} calls match this filter, too few for the charts. "
+                "Add more tickers or clear the filter. The calls are listed below.")
+    else:
+        backtest_charts(view, col)
+
+    show = view[["ticker", "quarter", "transcript_date", col, "abnormal_return", "label_binary"]].copy()
+    show["transcript_date"] = show["transcript_date"].dt.date
+    show = show.rename(columns={col: "predicted_p", "label_binary": "beat_sp500"})
+    st.dataframe(show.sort_values("transcript_date", ascending=False), use_container_width=True,
+                 height=360, hide_index=True,
+                 column_config={"abnormal_return": st.column_config.NumberColumn(format="%.4f"),
+                                "predicted_p": st.column_config.NumberColumn(format="%.3f")})
+
+
+def backtest_charts(view: pd.DataFrame, col: str):
+    """Calibration curve and score histogram for the filtered backtest calls."""
     bins = pd.qcut(view[col], 10, duplicates="drop")
     cal = view.groupby(bins, observed=True).agg(pred=(col, "mean"), actual=("label_binary", "mean"),
                                                 n=(col, "size")).reset_index(drop=True)
@@ -307,14 +327,6 @@ def page_backtest():
                            labels={col: "Predicted probability", "color": "Actual"})
         fig.update_layout(height=340, title="Predictions by actual outcome", margin=dict(t=40, b=10))
         st.plotly_chart(fig, use_container_width=True)
-
-    show = view[["ticker", "quarter", "transcript_date", col, "abnormal_return", "label_binary"]].copy()
-    show["transcript_date"] = show["transcript_date"].dt.date
-    show = show.rename(columns={col: "predicted_p", "label_binary": "beat_sp500"})
-    st.dataframe(show.sort_values("transcript_date", ascending=False), use_container_width=True,
-                 height=360, hide_index=True,
-                 column_config={"abnormal_return": st.column_config.NumberColumn(format="%.4f"),
-                                "predicted_p": st.column_config.NumberColumn(format="%.3f")})
 
 
 def page_agent():

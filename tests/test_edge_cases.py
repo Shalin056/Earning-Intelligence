@@ -6,10 +6,11 @@ import pytest
 
 from src.evaluation.stats import bootstrap_auc
 from src.evaluation.walk_forward import walk_forward_folds
-from src.inference.input_check import MAX_CHARS, check_transcript
+from src.inference.input_check import MAX_CHARS, check_transcript, read_upload
+from src.inference.predictor import clean_ticker
 from tests.conftest import SAMPLE_TRANSCRIPT
 
-ENGLISH_TEXT = "We grew revenue and the margin of our business is strong this year. " * 30
+ENGLISH_TEXT = SAMPLE_TRANSCRIPT  # a short but real-looking call (~380 words)
 
 
 # ── Transcript input ────────────────────────────────────────────────────
@@ -26,6 +27,48 @@ def test_too_short_input_is_rejected(text):
 def test_non_english_input_is_rejected(text):
     with pytest.raises(ValueError, match="English"):
         check_transcript(text)
+
+
+@pytest.mark.parametrize("text", [
+    "the " * 2000,                                                          # one word
+    "We grew revenue and our margin is strong this year. " * 60,            # one sentence
+])
+def test_repeated_text_is_rejected(text):
+    with pytest.raises(ValueError, match="repeats"):
+        check_transcript(text)
+
+
+def test_html_table_and_entities_are_cleaned():
+    page = f"<table><tr><td>{ENGLISH_TEXT}</td></tr></table> AT&amp;T &#39;24"
+    text, warnings = check_transcript(page)
+    assert "<" not in text and "&amp;" not in text and "AT&T '24" in text
+    assert any("HTML" in w for w in warnings)
+
+
+def test_invisible_control_characters_are_removed():
+    text, _ = check_transcript(ENGLISH_TEXT.replace(" ", "\x00 "))
+    assert "\x00" not in text
+
+
+def test_pasted_json_sample_is_read():
+    import json
+
+    text, warnings = check_transcript(json.dumps({"ticker": "TOY", "full_text": ENGLISH_TEXT}))
+    assert text == ENGLISH_TEXT
+    assert any("JSON" in w for w in warnings)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "cp1252"])
+def test_uploaded_files_in_common_encodings_are_read(encoding):
+    original = "Management said: “revenue grew” – café " + ENGLISH_TEXT
+    if encoding == "cp1252":
+        original = original.replace("“", '"').replace("”", '"')  # stay inside cp1252
+    assert read_upload(original.encode(encoding)) == original
+
+
+@pytest.mark.parametrize("raw, expected", [(" ibm ", "IBM"), ("aapl", "AAPL"), (None, ""), ("", "")])
+def test_ticker_spacing_and_case_are_ignored(raw, expected):
+    assert clean_ticker(raw) == expected
 
 
 def test_html_is_stripped():

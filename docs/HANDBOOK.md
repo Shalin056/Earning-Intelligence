@@ -233,13 +233,17 @@ about 2.7 GB; the app uses about 0.9 GB.
 | A word, a sentence, anything under 200 words | Message: too short to be an earnings call (real calls have 264 to 40,000 words). |
 | 200 to 1,000 words | Scored, with a warning that it's shorter than 99% of training calls. |
 | Numbers only, symbols, another language | Message: doesn't look like an English earnings-call transcript. (Detected by the share of very common English words: at least 22% in every real call, while the cutoff is 15%.) |
-| A pasted web page (HTML) | Tags and scripts are stripped, then it's scored, with a note. |
+| The same word or sentence pasted over and over | Message: the text repeats itself, so it can't be a real call. (Real calls use 145 or more different words; the cutoff is 100.) |
+| A pasted web page (HTML), including tables and `&amp;`-style codes | Tags and scripts are stripped and codes turned back into characters, then it's scored, with a note. |
+| A pasted JSON sample file (like the ones in `samples/`) | The transcript text is taken out of the JSON and scored, with a note. |
+| Invisible control characters (for example null bytes from a bad copy) | Removed before scoring. |
 | Text longer than any real call (> 300,000 characters) | Cut to 300,000 characters, with a note. |
 | Windows line endings, odd spacing, emoji, curly quotes | Normalised; the score is identical to the clean version. |
 | No speaker line breaks (one big paragraph) | A keyword fallback splits management and analysts, with a note that the split is approximate. |
 | A transcript with no Q&A section | Analyst tone is left empty and filled with a typical value; still scored. |
-| Unknown ticker, lowercase ticker, or none | Lowercase is matched; unknown or none means typical financial values are used, and the app says "Financials used: none". |
-| Uploaded file in a strange encoding | Read as UTF-8, replacing unreadable characters; files over 5 MB are refused by Streamlit. |
+| Unknown ticker, lowercase ticker, extra spaces, or none | Case and spaces are ignored; unknown or none means typical financial values are used, and the app says "Financials used: none". |
+| Uploaded file in UTF-8, UTF-16 (Windows "Unicode") or an old Windows encoding | Detected and read correctly; files over 5 MB are refused by Streamlit. |
+| Backtest filtered to one or two companies (fewer than 20 calls) | The charts are replaced by a note and the calls are still listed, instead of drawing a meaningless curve. |
 | Switching sample after a result | The old result is hidden; results only show for the input that produced them. |
 | FinBERT download fails (network) | Friendly error asking to retry; the app doesn't crash. |
 | Missing model bundle or result files | Each page shows what to run instead of crashing. |
