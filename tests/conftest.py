@@ -53,10 +53,20 @@ Jane Doe - CEO
 
 Thank you. Revenue grew strongly this quarter and margins improved. We remain confident
 in our outlook, although supply chain headwinds and uncertainty in demand persist.
+Our largest segment had a record quarter, driven by new customers in Europe and a strong
+response to the product line we launched in the spring. We also continued to invest in
+our people and in the tools that make our sales team more productive. Looking ahead, we
+expect demand to stay healthy for the rest of the year, and we are raising our full-year
+revenue outlook. We will keep a close eye on costs, because inflation in freight and
+materials has not gone away, and we are ready to act if conditions change.
 
 John Roe - CFO
 
 Gross margin expanded to 45 percent. We reduced debt and increased our dividend.
+Operating cash flow was the highest it has been in three years, and we ended the quarter
+with more cash than we started with, even after paying down part of our term loan. Our
+inventory is now in line with demand, which should help working capital in the second half.
+For the full year, we expect operating margin to land at the top end of our earlier range.
 
 Question-and-Answer Session
 

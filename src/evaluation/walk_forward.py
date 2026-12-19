@@ -63,13 +63,20 @@ def _embargo(df, train_idx, test_start) -> np.ndarray:
 
 
 def walk_forward_folds(df: pd.DataFrame, n_folds: int = CV_FOLDS):
+    n_dates = df["transcript_date"].nunique()
+    if n_dates < n_folds + 1:
+        raise ValueError(f"Walk-forward CV needs at least {n_folds + 1} distinct call dates, got {n_dates}.")
     blocks = _date_blocks(df["transcript_date"], n_folds + 1)
     folds = []
     for k in range(1, n_folds + 1):
         test_idx = np.where(blocks == k)[0]
         train_idx = np.where(blocks < k)[0]
         test_start = df.loc[test_idx, "transcript_date"].min()
-        folds.append((_embargo(df, train_idx, test_start), test_idx))
+        train_idx = _embargo(df, train_idx, test_start)
+        # A fold the model can't learn from (no rows, or only one outcome) is a data problem, say so.
+        if len(train_idx) == 0 or df.loc[train_idx, TARGET].nunique() < 2:
+            raise ValueError(f"Fold {k}: the training window has too few calls or only one outcome.")
+        folds.append((train_idx, test_idx))
     return folds
 
 

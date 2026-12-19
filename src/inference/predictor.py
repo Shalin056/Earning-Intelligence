@@ -167,9 +167,15 @@ class EarningsCallPredictor:
         )
 
     def predict_text(self, text: str, ticker: str = "", top_k: int = 12) -> Prediction:
+        from src.inference.input_check import check_transcript
+
+        text, warnings = check_transcript(text)  # raises ValueError for unusable input
         features, diagnostics = self.featurizer(text, ticker or "UNKNOWN")
         pred = self.predict_features(features, ticker, top_k)
-        pred.diagnostics = diagnostics
+        if diagnostics.get("segmentation") == "keywords":
+            warnings.append("No speaker-by-speaker line breaks were found, so the split between "
+                            "management and analyst speech is approximate.")
+        pred.diagnostics = {**diagnostics, "warnings": warnings}
         return pred
 
     def contributions(self, row: pd.DataFrame) -> pd.DataFrame:
