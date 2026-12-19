@@ -1,0 +1,9 @@
+# Streamlit settings (used locally and on Streamlit Community Cloud)
+[server]
+maxUploadSize = 5            # MB; real transcripts are under 0.3 MB
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+primaryColor = "#2a9d8f"

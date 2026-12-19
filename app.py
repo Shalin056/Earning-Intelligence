@@ -2,6 +2,8 @@
 ECRIE dashboard. Every number here comes from the trained model bundle and the
 walk-forward evaluation outputs; nothing is simulated.
 
+Pages: Try it (score a call) · Results · Backtest · How it works
+
     python ecrie.py app        (or: streamlit run app.py)
 """
 
@@ -15,13 +17,15 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from config import DATA_DIR, EVALUATION_DIR, MODEL_BUNDLE_PATH, RESULTS_DIR
+from config import EVALUATION_DIR, MODEL_BUNDLE_PATH, PROJECT_ROOT, RESULTS_DIR
 
 st.set_page_config(page_title="ECRIE — Earnings Call Intelligence", page_icon="📈", layout="wide")
 
 TEAL, RED, GREY = "#2a9d8f", "#c0392b", "#8aa1b4"
-EXAMPLES_DIR = DATA_DIR / "examples"
+SAMPLES_DIR = PROJECT_ROOT / "samples"
 RUN_PATH = RESULTS_DIR / "orchestration" / "latest_run.json"
+REPO_URL = "https://github.com/Shalin056/Earning-Intelligence"
+HANDBOOK_URL = f"{REPO_URL}/blob/main/docs/HANDBOOK.md"
 
 
 # ── Loaders ────────────────────────────────────────────────────────────
@@ -53,18 +57,32 @@ def load_featurizer():
     return f
 
 
-def examples() -> dict[str, dict]:
-    if not EXAMPLES_DIR.exists():
-        return {}
+@st.cache_data
+def load_samples() -> dict[str, dict]:
+    """Sample calls shipped with the repo, keyed by a readable label."""
     out = {}
-    for p in sorted(EXAMPLES_DIR.glob("*.json")):
+    for p in sorted(SAMPLES_DIR.glob("*.json")):
         d = json.loads(p.read_text(encoding="utf-8"))
-        out[f"{d['ticker']} · {d['quarter']} ({d.get('date', '')})"] = d
+        out[f"{d.get('company_name', d['ticker'])} ({d['ticker']}) · {d['quarter']}"] = d
     return out
+
+
+@st.cache_data(max_entries=32, show_spinner=False)
+def score_call(text: str, ticker: str):
+    """Score one transcript. Cached, so re-running the same call is instant."""
+    predictor._featurizer = load_featurizer()
+    return predictor.predict_text(text, ticker)
 
 
 evaluation, oof, predictor = load_eval(), load_oof(), load_predictor()
 selected = evaluation["production_config"] if evaluation else None
+
+
+def ordinal(n: float) -> str:
+    """12 -> '12th', 21 -> '21st'."""
+    n = int(round(n))
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
 
 
 def fmt_p(p: float) -> str:
@@ -156,54 +174,76 @@ def page_overview():
 
 
 def page_analyze():
-    st.title("Analyze an earnings call")
+    st.title("Score an earnings call")
+    st.markdown("**1.** Pick a sample call, or paste / upload your own transcript  \n"
+                "**2.** Click **Analyze**  \n"
+                "**3.** See how the model ranks the call and which signals drove the score")
     if predictor is None:
         st.error("No trained model found. Run `python ecrie.py agent` (or `train`).")
         return
-    st.caption(f"Model `{predictor.bundle['config']}` · trained on "
-               f"{predictor.bundle['training']['rows']:,} calls. A weak statistical signal, "
-               "not investment advice.")
 
-    ex = examples()
-    source = st.radio("Transcript", ["Paste text"] + (["Example from local data"] if ex else []),
-                      horizontal=True)
-    if source == "Paste text":
-        text = st.text_area("Transcript text", height=260,
-                            placeholder="Paste a full earnings call transcript…")
-        ticker = st.selectbox("Ticker (for its latest financials)",
-                              ["(none)"] + predictor.known_tickers)
-        ticker = "" if ticker == "(none)" else ticker
-    else:
-        choice = st.selectbox("Call", list(ex))
-        text, ticker = ex[choice]["full_text"], ex[choice]["ticker"]
-        with st.expander("Show transcript"):
+    samples = load_samples()
+    sources = (["Sample call"] if samples else []) + ["Paste text", "Upload a .txt file"]
+    source = st.radio("Transcript source", sources, horizontal=True)
+    text, ticker = "", ""
+    if source == "Sample call":
+        choice = st.selectbox("Sample call", list(samples))
+        text, ticker = samples[choice]["full_text"], samples[choice]["ticker"]
+        with st.expander("Read the transcript"):
             st.text(text[:6000] + ("…" if len(text) > 6000 else ""))
+    else:
+        if source == "Paste text":
+            text = st.text_area("Transcript text", height=240,
+                                placeholder="Paste a full English earnings-call transcript…")
+        else:
+            upload = st.file_uploader("Transcript file (.txt, up to 5 MB)", type=["txt"])
+            if upload is not None:
+                text = upload.getvalue().decode("utf-8", errors="replace")
+        picked = st.selectbox("Company ticker (optional, adds its latest financials)",
+                              ["(unknown)"] + predictor.known_tickers,
+                              help="Only S&P 500 tickers in the training data are listed.")
+        ticker = "" if picked == "(unknown)" else picked
 
-    if not st.button("Run model", type="primary", disabled=not text.strip()):
-        return
-    predictor._featurizer = load_featurizer()
-    with st.spinner("Cleaning → segmenting speakers → FinBERT → scoring…"):
+    if st.button("Analyze", type="primary", disabled=not text.strip()):
         try:
-            pred = predictor.predict_text(text, ticker)
-        except ValueError as e:
-            st.error(str(e))
-            return
+            with st.spinner("Cleaning → splitting speakers → FinBERT → scoring "
+                            "(the first run also loads FinBERT, about 30 seconds)…"):
+                st.session_state["result"] = ((text, ticker), score_call(text, ticker))
+        except ValueError as e:          # input the model can't score: say why
+            st.session_state.pop("result", None)
+            st.warning(str(e))
+        except Exception as e:           # e.g. FinBERT download failed
+            st.session_state.pop("result", None)
+            st.error(f"Something went wrong while scoring ({type(e).__name__}). "
+                     "Please try again in a minute.")
+    # Keep the last result on screen while the user explores, but only for the same input.
+    saved = st.session_state.get("result")
+    if saved and saved[0] == (text, ticker):
+        show_result(saved[1])
 
+
+def show_result(pred):
+    """Render one prediction: headline numbers, verdict, drivers and tone."""
+    st.divider()
+    for w in pred.diagnostics.get("warnings", []):
+        st.warning(w)
     c = st.columns(3)
     if pred.percentile is not None:
-        c[0].metric("Rank vs historical calls", f"{pred.percentile:.0f}th percentile")
-    c[1].metric("Calibrated P(beats S&P 500, 3 days)", f"{pred.probability:.1%}")
-    c[2].metric("Latest financials used", pred.financials_as_of or "none (imputed)")
+        c[0].metric("Rank vs past calls", f"{ordinal(pred.percentile)} percentile",
+                    help="Where this call's score sits among 3,150 past calls the model was "
+                         "tested on. 90th = more bullish than 90% of them.")
+    c[1].metric("Chance it beats the S&P 500 over 3 days", f"{pred.probability:.1%}",
+                help="Calibrated probability. It stays close to 50% because the signal is weak.")
+    c[2].metric("Financials used", pred.financials_as_of or "none",
+                help="Latest financial statement for the ticker in the training data. "
+                     "With no ticker, typical values are used.")
     rank = pred.percentile if pred.percentile is not None else 50
     tilt = ("among the more bullish" if rank >= 80 else "among the more bearish" if rank <= 20
-            else "in the unremarkable middle of")
-    ref = predictor.bundle.get("oof_reference")
-    n_ref = 0 if ref is None else len(ref)
-    st.info(f"This call scores {tilt} the {n_ref:,} "
-            "historical calls the model was tested on. Honest scale: after calibration the "
-            f"probability barely moves from 50%, because held-out AUC is only "
-            f"≈ {(predictor.bundle.get('cv_metrics') or {}).get('pooled', {}).get('auc', 0.52):.2f}. "
-            "The ranking carries the information; the edge is small.")
+            else "in the middle of")
+    auc = (predictor.bundle.get("cv_metrics") or {}).get("pooled", {}).get("auc", 0.53)
+    st.info(f"**Verdict:** this call scores {tilt} the past calls. The model's out-of-sample "
+            f"accuracy (AUC ≈ {auc:.2f}) is only a little better than a coin flip, so read this "
+            "as a weak tilt, not a forecast. Not investment advice.")
 
     left, right = st.columns([3, 2])
     with left:
@@ -212,10 +252,10 @@ def page_analyze():
         fig = go.Figure(go.Bar(x=top["contribution"], y=top["feature"], orientation="h",
                                marker_color=[TEAL if v > 0 else RED for v in top["contribution"]]))
         fig.update_layout(height=420, margin=dict(l=10, r=10, t=10, b=10),
-                          xaxis_title="Contribution to the raw score's log-odds (+ = bullish)")
+                          xaxis_title="Push on the score (green = bullish, red = bearish)")
         st.plotly_chart(fig, use_container_width=True)
     with right:
-        st.subheader("Language signals")
+        st.subheader("Tone of the call")
         tones = {"Management": pred.diagnostics["finbert"],
                  "Analysts": pred.diagnostics.get("finbert_analyst")}
         rows = [{"speaker": who, "tone": k, "share": v}
@@ -226,8 +266,8 @@ def page_analyze():
         fig_t.update_layout(height=200, margin=dict(l=0, r=0, t=10, b=0), xaxis_tickformat=".0%",
                             legend=dict(orientation="h", y=-0.35), xaxis_title=None, yaxis_title=None)
         st.plotly_chart(fig_t, use_container_width=True)
-        st.caption("FinBERT tone of management's and analysts' speech (legal disclaimers removed; "
-                   "one ~510-token window each).")
+        st.caption("FinBERT (a finance-tuned language model) reads management's and analysts' "
+                   "speech separately, with legal disclaimers removed.")
         st.write(f"Management words: **{pred.diagnostics['management_words']:,}** · "
                  f"Analyst words: **{pred.diagnostics['analyst_words']:,}**")
 
@@ -278,7 +318,20 @@ def page_backtest():
 
 
 def page_agent():
-    st.title("LangGraph pipeline agent")
+    st.title("How it works")
+    st.markdown(f"Full stage-by-stage explanation: **[project handbook]({HANDBOOK_URL})**")
+    st.graphviz_chart("""digraph { rankdir=LR; bgcolor=transparent;
+        node [shape=box, style="rounded,filled", fillcolor="#3b4a5a", fontcolor=white];
+        edge [color=gray];
+        data [label="1. Collect\ntranscripts, prices,\nfinancials"];
+        clean [label="2. Clean +\nsplit speakers"];
+        align [label="3. Align with\nfinancials + returns"];
+        feats [label="4. Features\nFinBERT, word lists,\nfinancial ratios"];
+        evalu [label="5. Walk-forward\nevaluation"];
+        agent [label="6. LangGraph agent\npicks + trains model"];
+        app [label="7. This app\nscores new calls"];
+        data -> clean -> align -> feats -> evalu -> agent -> app; }""")
+    st.subheader("The LangGraph agent (step 6)")
     st.caption("A deterministic state machine (no LLM): quality gates on the data and features, "
                "then walks a pre-declared model ladder until a candidate passes the gate.")
     run = json.loads(RUN_PATH.read_text()) if RUN_PATH.exists() else None
@@ -316,11 +369,14 @@ def page_agent():
     st.dataframe(log, use_container_width=True, hide_index=True)
 
 
-PAGES = {"Overview": page_overview, "Analyze a call": page_analyze,
-         "Backtest explorer": page_backtest, "Pipeline agent": page_agent}
+PAGES = {"🔎 Try it": page_analyze, "📊 Results": page_overview,
+         "📈 Backtest": page_backtest, "⚙️ How it works": page_agent}
 with st.sidebar:
     st.markdown("### 📈 ECRIE")
+    st.caption("Earnings Call & Risk Intelligence Engine: does the language of an earnings "
+               "call predict the stock's next 3 days versus the S&P 500?")
     page = st.radio("Page", list(PAGES), label_visibility="collapsed")
     st.divider()
-    st.caption("Walk-forward evaluated · real FinBERT inference · LangGraph orchestration")
+    st.markdown(f"[Source code]({REPO_URL}) · [Handbook]({HANDBOOK_URL})")
+    st.caption("Research demo, not investment advice.")
 PAGES[page]()

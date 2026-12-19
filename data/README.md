@@ -10,6 +10,6 @@ and is never committed: it's large, and the transcripts are third-party content.
 | `processed/` | `clean`, `segment`, `normalize`, `align` |
 | `features/` | `finbert`, `nlp` |
 | `final/final_dataset.csv` | `integrate`, `target`: the modelling table used by `evaluate` / `agent` |
-| `examples/` | optional sample calls shown on the dashboard's Analyze page |
+| `examples/` | (unused; sample calls now live in `samples/` at the repo root) |
 
 Set `ECRIE_DATA_DIR` to keep the data somewhere else.
