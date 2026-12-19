@@ -89,6 +89,136 @@ class SpeakerSegmenter:
             r'(?:^|\n)Question\s+\d+:',
         ]
     
+
+    # ── Turn-based segmentation (primary) ───────────────────────────────
+    # Transcripts are laid out as "Speaker Name / blank line / speech". Parsing
+    # those turns is far more reliable than guessing from Q&A keywords: the old
+    # keyword split hit the operator's intro ("a question-and-answer session
+    # will follow") in ~26% of calls and discarded most of the call.
+    _NOT_A_SPEAKER = {
+        'company participants', 'conference call participants', 'corporate participants',
+        'participants', 'presentation', 'question-and-answer session',
+        'questions and answers', 'q&a', 'executives', 'analysts',
+    }
+    _QA_START_RE = re.compile(
+        r"(?:our|the|your) (?:first|1st) question|first question (?:comes|is coming|will come|today)"
+        r"|questions? (?:today )?(?:will )?(?:comes?|is coming|come) from|(?:comes|come) from the line of"
+        r"|(?:take|have) (?:the|our|your)? ?(?:first |next )?question from"
+        r"|now (?:open|turn) (?:it |the (?:call|line|floor) )?(?:up )?(?:for|to) (?:your )?questions"
+        r"|begin the question[- ]and[- ]answer|conducting a question[- ]and[- ]answer",
+        re.IGNORECASE,
+    )
+    # Operator turns that are nothing but an introduction: "Jane Doe from Bank X."
+    _INTRO_ONLY_RE = re.compile(r"^[A-Z][\w'.-]+(?: [A-Z][\w'.-]+){0,3},? (?:from|with|of) [A-Z][^.?!]{1,60}\.?$")
+    _ANNOUNCEMENT_RE = re.compile(
+        r"will (?:follow|be (?:conducted|held|a)|take place)|later|at the (?:end|conclusion)"
+        r"|following (?:the|our) (?:presentation|prepared|remarks)|after (?:the|our) (?:presentation|prepared)"
+        r"|instructions will", re.IGNORECASE,
+    )
+
+    @classmethod
+    def _is_speaker_line(cls, block):
+        line = block.strip()
+        if not line or '\n' in line or len(line) > 60:
+            return False
+        if line.lower().rstrip(':') in cls._NOT_A_SPEAKER:
+            return False
+        if re.search(r'[.?!,;]$|\d', line):
+            return False
+        words = line.rstrip(':').split()
+        if not 1 <= len(words) <= 7:
+            return False
+        return words[0][:1].isupper()
+
+    def parse_turns(self, text):
+        """Return [(speaker, speech)] or [] if the text has no turn structure."""
+        blocks = [b.strip() for b in re.split(r'\n\s*\n', text) if b.strip()]
+        turns, speaker, buf = [], None, []
+        for block in blocks:
+            if self._is_speaker_line(block):
+                if speaker and buf:
+                    turns.append((speaker, ' '.join(buf)))
+                speaker, buf = block.rstrip(':').strip(), []
+            elif speaker:
+                buf.append(' '.join(block.split()))
+        if speaker and buf:
+            turns.append((speaker, ' '.join(buf)))
+        return turns
+
+    def segment_by_turns(self, text):
+        """
+        Q&A starts at the operator's hand-over ("our first question comes from…")
+        or, if there is none, at the first *new* speaker who asks a short question.
+        Management = everyone who spoke before Q&A + anyone answering in Q&A.
+        Analyst = a new Q&A speaker who mostly asks questions, or whom the
+        operator hands the floor to. Operator lines are excluded from both.
+        Returns (management_text, analyst_text) or None if not applicable.
+        """
+        turns = self.parse_turns(text)
+        if len(turns) < 4:
+            return None
+        is_op = [sp.lower() in ('operator', 'moderator', 'coordinator') for sp, _ in turns]
+        has_q = ['?' in speech for _, speech in turns]
+        n_words = [len(speech.split()) for _, speech in turns]
+
+        qa_start = None
+        seen_non_op = False
+        for i, ((_, speech), op) in enumerate(zip(turns, is_op)):
+            if op and seen_non_op and (self._QA_START_RE.search(speech)
+                                       or self._INTRO_ONLY_RE.match(speech.strip())):
+                qa_start = i
+                break
+            seen_non_op = seen_non_op or not op
+        if qa_start is None:  # e.g. IR hands over to analysts, no operator
+            seen = set()
+            for i, (sp, _) in enumerate(turns):
+                if is_op[i]:
+                    continue
+                if seen and sp not in seen and has_q[i] and n_words[i] < 300:
+                    qa_start = i
+                    break
+                seen.add(sp)
+        if qa_start is None:
+            qa_start = len(turns)
+
+        management = {sp for (sp, _), op in zip(turns[:qa_start], is_op[:qa_start]) if not op}
+        if not management:
+            return None
+        by_speaker = {}
+        for i in range(qa_start, len(turns)):
+            if not is_op[i]:
+                by_speaker.setdefault(turns[i][0], []).append(i)
+        analysts = set()
+        for sp, idx in by_speaker.items():
+            if sp in management:
+                continue
+            q_rate = np.mean([has_q[i] for i in idx])
+            after_op = any(i > 0 and is_op[i - 1] for i in idx)
+            if 'analyst' in sp.lower() or q_rate >= 0.5 or after_op:
+                analysts.add(sp)
+
+        mgmt_parts, analyst_parts = [], []
+        for (sp, speech), op in zip(turns, is_op):
+            if op:
+                continue
+            (analyst_parts if sp in analysts else mgmt_parts).append(speech)
+        self.segmentation_stats['turn_based'] = self.segmentation_stats.get('turn_based', 0) + 1
+        return ' '.join(mgmt_parts), ' '.join(analyst_parts)
+
+    def _find_qa_split(self, text):
+        """Fallback Q&A start for unstructured text: skip intro announcements."""
+        strong = self._QA_START_RE.search(text)
+        if strong:
+            return strong.start()
+        qa_markers = re.compile(
+            r'Questions?\s+and\s+Answers?|Q\s*&\s*A\b|Question\s+Session|Question-and-Answer'
+            r'|Analyst\s+Questions?|Questions?\s+from\s+Analysts?', re.IGNORECASE)
+        for m in qa_markers.finditer(text):
+            sentence = text[max(0, m.start() - 150): m.end() + 100]
+            if not self._ANNOUNCEMENT_RE.search(sentence):
+                return m.start()
+        return None
+
     def segment_by_sections(self, text):
         """
         Method 1: Segment by section headers (prepared remarks vs Q&A)
@@ -103,7 +233,7 @@ class SpeakerSegmenter:
         
         # ── IMPROVED Q&A MARKERS ────────────────────────────────────
         # Real transcripts use many different formats
-        qa_markers = [
+        _unused_markers = [  # kept for reference; see _find_qa_split
             r'Questions?\s+and\s+Answers?',      # Standard
             r'Q\s*&\s*A\s+Session',               # Q&A Session
             r'Q\s*&\s*A\b',                       # Just Q&A
@@ -114,18 +244,19 @@ class SpeakerSegmenter:
             r'(?:^|\n)Operator:\s*(?:Thank you|We will now|Our next question)',  # Operator transition
         ]
         
-        qa_split = None
-        for marker in qa_markers:
-            matches = list(re.finditer(marker, text, re.IGNORECASE))
-            if matches:
-                qa_split = matches[0].start()
-                break
-        
+        qa_split = self._find_qa_split(text)
+
         if qa_split:
-            # Clear Q&A section found
-            management_text = text[:qa_split]
+            # Q&A found: analyst = question sentences; everything else (prepared
+            # remarks + management's answers) stays with management instead of
+            # being discarded as the old version did.
             qa_section = text[qa_split:]
-            analyst_text = self._extract_analyst_from_qa(qa_section)
+            questions = re.findall(r'[^.!?\n]*\?', qa_section)
+            analyst_text = ' '.join(q.strip() for q in questions)
+            answers = qa_section
+            for q in questions:
+                answers = answers.replace(q, ' ', 1)
+            management_text = text[:qa_split] + ' ' + answers
         else:
             # ── FALLBACK: No clear Q&A section ─────────────────────
             # Many real transcripts don't have explicit section markers
@@ -251,8 +382,17 @@ class SpeakerSegmenter:
             if not full_text:
                 return None
             
-            # Try Method 1: Section-based (with improved fallback)
-            management_text, analyst_text = self.segment_by_sections(full_text)
+            # Method 1: real speaker turns; Method 2: keyword fallback for
+            # unstructured text (e.g. a transcript pasted as one paragraph).
+            by_turns = self.segment_by_turns(full_text)
+            if by_turns is not None:
+                management_text, analyst_text = by_turns
+                method = 'turns'
+            else:
+                management_text, analyst_text = self.segment_by_sections(full_text)
+                method = 'keywords'
+            management_text = ' '.join(management_text.split())
+            analyst_text = ' '.join(analyst_text.split())
             
             # Calculate word counts
             mgmt_words = len(management_text.split())
@@ -273,6 +413,7 @@ class SpeakerSegmenter:
                 'management_utterances': mgmt_utterances,
                 'analyst_utterances': analyst_utterances,
                 'management_analyst_ratio': ratio,
+                'segmentation_method': method,
                 'segmentation_timestamp': datetime.now().isoformat()
             }
             

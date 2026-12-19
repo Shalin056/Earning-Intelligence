@@ -86,8 +86,12 @@ class TranscriptCleaner:
         
         original_length = len(text)
         
-        # Step 1: Normalize whitespace (multiple spaces/newlines to single space)
-        text = re.sub(r'\s+', ' ', text)
+        # Step 1: Normalize whitespace but KEEP line structure. Collapsing newlines
+        # destroyed the "Speaker name / blank line / speech" layout that speaker
+        # segmentation needs (it then split at the operator's intro in ~26% of calls).
+        text = re.sub(r'[^\S\n]+', ' ', text)        # spaces/tabs -> one space
+        text = re.sub(r' *\n *', '\n', text)          # trim around line breaks
+        text = re.sub(r'\n{3,}', '\n\n', text)        # at most one blank line
         
         # Step 2: Remove common transcript artifacts
         # Remove [pause], [music], [background noise], etc.
@@ -113,11 +117,11 @@ class TranscriptCleaner:
         
         # Step 6: Normalize dashes and hyphens
         text = re.sub(r'—|–', '-', text)
-        text = re.sub(r'\s+-\s+', ' - ', text)  # Normalize spacing around dashes
+        text = re.sub(r'[^\S\n]+-[^\S\n]+', ' - ', text)  # Normalize spacing around dashes
         
         # Step 7: Fix common OCR/transcription errors
         # Fix multiple spaces after punctuation
-        text = re.sub(r'([.!?])\s+', r'\1 ', text)
+        text = re.sub(r'([.!?])[^\S\n]+', r'\1 ', text)
         
         # Step 8: Strip leading/trailing whitespace
         text = text.strip()

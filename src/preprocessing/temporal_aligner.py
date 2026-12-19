@@ -25,8 +25,9 @@ FIXES APPLIED:
   4. Suppressed per-record print for missing financial — replaced with
      aggregated summary at the end to keep output clean.
 
-  5. save_aligned_data() writes cleaning_statistics.json so Phase 11
-     orchestrator can read the total transcript count dynamically.
+  5. (Removed) save_aligned_data() used to overwrite the cleaner's
+     cleaning_statistics.json for the old Phase 11 orchestrator, which made
+     the quality report show 0 cleaned transcripts.
 """
 
 import pandas as pd
@@ -502,25 +503,6 @@ class TemporalAligner:
                 json.dump(self.alignment_stats, f, indent=2)
             print(f"✅ Statistics saved: {stats_path.name}")
 
-            # ── cleaning_statistics.json ──────────────────────────────
-            # Written to transcripts/ folder so Phase 11 orchestrator can
-            # read total_transcripts dynamically without hardcoding 1848.
-            cleaning_stats_path = (
-                PROCESSED_DATA_DIR / 'transcripts' / 'cleaning_statistics.json'
-            )
-            cleaning_stats_path.parent.mkdir(parents=True, exist_ok=True)
-            cleaning_stats = {
-                'total_transcripts': int(self.alignment_stats['total_transcripts']),
-                'aligned_records':   int(self.alignment_stats['successfully_aligned']),
-                'alignment_rate':    round(
-                    self.alignment_stats['successfully_aligned'] /
-                    max(self.alignment_stats['total_transcripts'], 1), 4
-                ),
-                'alignment_timestamp': datetime.now().isoformat(),
-            }
-            with open(cleaning_stats_path, 'w', encoding='utf-8') as f:
-                json.dump(cleaning_stats, f, indent=2)
-            print(f"✅ Cleaning stats saved: {cleaning_stats_path.name}")
 
             # Metadata
             metadata = {

@@ -1,5 +1,5 @@
 {
-  "run_id": "20261218-184957-a13aa3",
+  "run_id": "20261218-200734-ca3a31",
   "status": "success",
   "rebuild_attempts": 0,
   "use_embeddings": true,
@@ -9,28 +9,19 @@
     "combined_logreg",
     "text_logreg"
   ],
-  "candidate_index": 1,
+  "candidate_index": 0,
   "candidate_results": {
     "full_pca_xgb": {
-      "auc": 0.5147708872256661,
-      "ci_low": 0.4940847002974091,
-      "ci_high": 0.5346691083638115,
-      "p_value_vs_random": 0.06896551724137931,
-      "mean_fold_auc": 0.514243044192656,
-      "std_fold_auc": 0.031990427809937744,
-      "passed_gate": false
-    },
-    "full_pca_logreg": {
-      "auc": 0.5303655176226163,
-      "ci_low": 0.5103608735191298,
-      "ci_high": 0.5512918741857572,
-      "p_value_vs_random": 0.0024987506246876563,
-      "mean_fold_auc": 0.5256913494045078,
-      "std_fold_auc": 0.019036831236215437,
+      "auc": 0.5235017981932122,
+      "ci_low": 0.5033371404355974,
+      "ci_high": 0.5443626665998121,
+      "p_value_vs_random": 0.01199400299850075,
+      "mean_fold_auc": 0.5251942593353682,
+      "std_fold_auc": 0.013952770314166668,
       "passed_gate": true
     }
   },
-  "selected_config": "full_pca_logreg",
+  "selected_config": "full_pca_xgb",
   "data_summary": {
     "ok": true,
     "fixable": true,
@@ -42,7 +33,7 @@
   },
   "log": [
     {
-      "time": "2026-12-18T18:49:58",
+      "time": "2026-12-18T20:07:35",
       "node": "check_data",
       "decision": "data passed quality gate",
       "details": {
@@ -56,7 +47,7 @@
       }
     },
     {
-      "time": "2026-12-18T18:49:58",
+      "time": "2026-12-18T20:07:35",
       "node": "check_features",
       "decision": "embeddings usable: full candidate ladder",
       "details": {
@@ -71,46 +62,27 @@
       }
     },
     {
-      "time": "2026-12-18T18:50:08",
+      "time": "2026-12-18T20:07:43",
       "node": "evaluate_candidate",
-      "decision": "full_pca_xgb FAILED gate",
+      "decision": "full_pca_xgb PASSED gate",
       "details": {
-        "auc": 0.5148,
-        "ci_low": 0.4941,
-        "ci_high": 0.5347,
+        "auc": 0.5235,
+        "ci_low": 0.5033,
+        "ci_high": 0.5444,
         "threshold": 0.52
       }
     },
     {
-      "time": "2026-12-18T18:50:08",
-      "node": "next_candidate",
-      "decision": "falling back from full_pca_xgb to full_pca_logreg",
-      "details": {
-        "reason": "previous candidate failed the quality gate"
-      }
-    },
-    {
-      "time": "2026-12-18T18:50:13",
-      "node": "evaluate_candidate",
-      "decision": "full_pca_logreg PASSED gate",
-      "details": {
-        "auc": 0.5304,
-        "ci_low": 0.5104,
-        "ci_high": 0.5513,
-        "threshold": 0.52
-      }
-    },
-    {
-      "time": "2026-12-18T18:50:14",
+      "time": "2026-12-18T20:07:45",
       "node": "train_final",
-      "decision": "trained full_pca_logreg",
+      "decision": "trained full_pca_xgb",
       "details": {
         "status": "success",
         "rows": 3535
       }
     },
     {
-      "time": "2026-12-18T18:50:14",
+      "time": "2026-12-18T20:07:45",
       "node": "report",
       "decision": "run finished: success",
       "details": {}
@@ -121,11 +93,9 @@
     "check_data",
     "check_features",
     "evaluate_candidate",
-    "next_candidate",
-    "evaluate_candidate",
     "train_final",
     "report"
   ],
-  "checkpoints": 9,
+  "checkpoints": 7,
   "resumes": 0
 }
