@@ -206,8 +206,6 @@ src/evaluation/             walk-forward CV, bootstrap CIs, DeLong test, report
 src/inference/predictor.py  transcript text -> same features as training -> score + explanation
 src/inference/input_check.py rejects input the model can't score, with a clear reason
 src/agentic/orchestrator.py LangGraph state machine
-src/agentic/*_agent.py, agentic_optimizer.py, src/models/{baseline,xgboost}_models.py, model_validator.py
-                            original course-project experiments, runnable as `legacy-*` stages
 tests/                      pipeline, statistics, agent routing, inference, edge cases, app pages
 ```
 
@@ -227,8 +225,9 @@ tests/                      pipeline, statistics, agent routing, inference, edge
 
 This started as the FSE 570 capstone project at Arizona State University (Spring 2026), built by
 Shalin N. Bhavsar, Ramanuja M. A. Krishna, Freya H. Shah, Kruthika Suresh and Harihara Y. Veldanda.
-The data-collection, preprocessing and feature-extraction modules and the `legacy-*`
-experiments come from that project. This repository is my continuation of it, with fresh
+The data-collection, preprocessing and feature-extraction modules come from that project.
+Its original modelling experiments were superseded by the walk-forward evaluation and
+the agent here, and were removed from the code (they remain in the git history). This repository is my continuation of it, with fresh
 history. The new parts are the walk-forward evaluation with CIs and DeLong tests, the
 leakage-guarded shared model pipeline, calibrated inference behind the dashboard, the
 rewritten LangGraph agent, the single CLI, the test suite, the speaker-segmentation and

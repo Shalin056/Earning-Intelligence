@@ -121,38 +121,6 @@ def agent() -> bool:
     return run_orchestrator()["status"] != "failed"
 
 
-# ── 5. Original course-project experiments (kept for reference) ─────────
-def legacy_baselines() -> bool:
-    from src.models.baseline_models import BaselineModels
-
-    BaselineModels().run()
-    return True
-
-
-def legacy_xgboost() -> bool:
-    from src.models.xgboost_models import XGBoostModels
-
-    return _ok(XGBoostModels().run())
-
-
-def legacy_validation() -> bool:
-    from src.models.model_validator import ModelValidator
-
-    return _ok(ModelValidator().run())
-
-
-def legacy_feature_agent() -> bool:
-    from src.agentic.feature_engineer_agent import AgenticFeatureEngineer
-
-    return _ok(AgenticFeatureEngineer().run())
-
-
-def legacy_strategy_search() -> bool:
-    from src.agentic.agentic_optimizer import AgenticAI
-
-    return _ok(AgenticAI().run(max_iterations=8))
-
-
 STAGES: "OrderedDict[str, tuple]" = OrderedDict([
     # name                  (function,               group,         help)
     ("collect-market",      (collect_market,         "collect",    "S&P 500 tickers + daily prices (yfinance)")),
@@ -160,7 +128,7 @@ STAGES: "OrderedDict[str, tuple]" = OrderedDict([
     ("download-transcripts", (download_transcripts,  "collect",    "Real transcripts from Hugging Face")),
     ("clean",               (clean_transcripts,      "preprocess", "Strip boilerplate, normalise text")),
     ("segment",             (segment_speakers,       "preprocess", "Split management vs analyst speech")),
-    ("normalize",           (normalize_financials,   "preprocess", "Clean financials, compute ratios")),
+    ("normalize",           (normalize_financials,   "preprocess", "Financial ratios + forward-fill gaps")),
     ("align",               (align_temporal,         "preprocess", "Match calls to prior financials + prices")),
     ("quality",             (quality_report,         "preprocess", "Data-quality report")),
     ("finbert",             (finbert_features,       "features",   "FinBERT sentiment + 768-d embeddings")),
@@ -170,11 +138,6 @@ STAGES: "OrderedDict[str, tuple]" = OrderedDict([
     ("evaluate",            (evaluate,               "model",      "Walk-forward CV with CIs and DeLong tests")),
     ("train",               (train,                  "model",      "Fit the selected model, save the bundle")),
     ("agent",               (agent,                  "model",      "LangGraph run: quality gates -> select -> train")),
-    ("legacy-baselines",    (legacy_baselines,       "legacy",     "Original Phase 6 baselines (LR/Ridge/RF)")),
-    ("legacy-xgboost",      (legacy_xgboost,         "legacy",     "Original Phase 7 XGBoost experiments")),
-    ("legacy-validation",   (legacy_validation,      "legacy",     "Original Phase 8 CV/SHAP/error analysis")),
-    ("legacy-feature-agent", (legacy_feature_agent,  "legacy",     "Original Phase 9 feature-discovery agent")),
-    ("legacy-strategy-search", (legacy_strategy_search, "legacy",  "Original Phase 10 epsilon-greedy search")),
 ])
 
 GROUPS = {
