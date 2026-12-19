@@ -53,12 +53,10 @@ def test_analyze_with_an_empty_box_explains_what_to_do():
 
 def test_missing_model_file_shows_a_message_not_a_crash(monkeypatch, tmp_path):
     import config
-    import streamlit as st
 
+    open_app()                                        # loads and caches the real model first
     monkeypatch.setattr(config, "MODEL_BUNDLE_PATH", tmp_path / "no_model.joblib")
-    st.cache_resource.clear()                         # forget the model loaded by other tests
-    app = open_app()
-    st.cache_resource.clear()
+    app = open_app()                                  # the cache must notice the file changed
     assert not app.exception
     assert any("No trained model found" in box.value for box in app.error)
 

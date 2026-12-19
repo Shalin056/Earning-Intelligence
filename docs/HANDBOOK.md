@@ -214,6 +214,7 @@ flowchart LR
 | **Same code for training and serving** (shared `finbert_inputs`, cleaner, segmenter). | Prevents "train/serve skew", a common silent bug where the live model sees differently prepared data. |
 | **Input checks before scoring** ([`input_check.py`](../src/inference/input_check.py)). | The model only knows English earnings calls; anything else gets a clear message, not a fake-confident score. |
 | **Caching.** FinBERT and the model load once per server (`st.cache_resource`); repeated scores are cached (`st.cache_data`, max 32 entries). | The first analysis takes about 30 seconds (download + load); later ones take about 1 second. Memory stays bounded. |
+| **Caches tied to file contents.** Every cached model, result file and score is keyed by a fingerprint (MD5) of the file it came from. | Streamlit keeps caches in memory across redeploys; without this, a newly pushed model kept serving the old one's numbers until a reboot. |
 | **Stateless app.** No database and no user accounts; results live in the browser session only. | Nothing to secure or pay for, and any number of visitors can use it. |
 | **Pinned dependencies + CPU-only PyTorch.** | The saved model loads with exactly the library versions it was trained with; CPU PyTorch is about 2 GB smaller than the default GPU build. |
 | **CI on every push** (GitHub Actions). | Tests run automatically, including a check that every app page renders. |

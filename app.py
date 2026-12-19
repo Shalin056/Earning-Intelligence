@@ -9,6 +9,7 @@ Pages: Try it (score a call) · Results · Backtest · How it works
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import numpy as np
@@ -29,21 +30,31 @@ REPO_URL = "https://github.com/Shalin056/Earning-Intelligence"
 HANDBOOK_URL = f"{REPO_URL}/blob/main/docs/HANDBOOK.md"
 
 
+EVAL_PATH = EVALUATION_DIR / "cv_results.json"
+OOF_PATH = EVALUATION_DIR / "oof_predictions.csv"
+
+
 # ── Loaders ────────────────────────────────────────────────────────────
-@st.cache_data
-def load_eval() -> dict | None:
-    p = EVALUATION_DIR / "cv_results.json"
-    return json.loads(p.read_text()) if p.exists() else None
+# Streamlit keeps cached values in memory across redeploys. Each loader takes the
+# file's fingerprint as an argument, so a new model or new results pushed to
+# GitHub are picked up straight away instead of the old ones being served.
+def file_version(path) -> str:
+    """Fingerprint of a file's content ('missing' if it doesn't exist)."""
+    return hashlib.md5(path.read_bytes()).hexdigest() if path.exists() else "missing"
 
 
 @st.cache_data
-def load_oof() -> pd.DataFrame | None:
-    p = EVALUATION_DIR / "oof_predictions.csv"
-    return pd.read_csv(p, parse_dates=["transcript_date"]) if p.exists() else None
+def load_eval(version: str) -> dict | None:
+    return json.loads(EVAL_PATH.read_text()) if EVAL_PATH.exists() else None
+
+
+@st.cache_data
+def load_oof(version: str) -> pd.DataFrame | None:
+    return pd.read_csv(OOF_PATH, parse_dates=["transcript_date"]) if OOF_PATH.exists() else None
 
 
 @st.cache_resource(show_spinner="Loading model…")
-def load_predictor():
+def load_predictor(version: str):
     from src.inference.predictor import EarningsCallPredictor
 
     return EarningsCallPredictor(MODEL_BUNDLE_PATH) if MODEL_BUNDLE_PATH.exists() else None
@@ -69,13 +80,16 @@ def load_samples() -> dict[str, dict]:
 
 
 @st.cache_data(max_entries=32, show_spinner=False)
-def score_call(text: str, ticker: str):
-    """Score one transcript. Cached, so re-running the same call is instant."""
+def score_call(text: str, ticker: str, model_version: str):
+    """Score one transcript. Cached, so re-running the same call is instant.
+    model_version is part of the cache key, so a new model never reuses old scores."""
     predictor._featurizer = load_featurizer()
     return predictor.predict_text(text, ticker)
 
 
-evaluation, oof, predictor = load_eval(), load_oof(), load_predictor()
+MODEL_VERSION = file_version(MODEL_BUNDLE_PATH)
+evaluation, oof = load_eval(file_version(EVAL_PATH)), load_oof(file_version(OOF_PATH))
+predictor = load_predictor(MODEL_VERSION)
 selected = evaluation["production_config"] if evaluation else None
 
 
@@ -217,7 +231,7 @@ def page_analyze():
         try:
             with st.spinner("Cleaning → splitting speakers → FinBERT → scoring "
                             "(the first run also loads FinBERT, about 30 seconds)…"):
-                st.session_state["result"] = ((text, ticker), score_call(text, ticker))
+                st.session_state["result"] = ((text, ticker), score_call(text, ticker, MODEL_VERSION))
         except ValueError as e:          # input the model can't score: say why
             st.session_state.pop("result", None)
             st.warning(str(e))
