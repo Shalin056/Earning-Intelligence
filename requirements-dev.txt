@@ -1,0 +1,16 @@
+# Everything in requirements.txt, plus what the data pipeline and tests need.
+-r requirements.txt
+
+# Data collection
+yfinance==1.1.0
+requests==2.32.3
+datasets==4.8.5
+
+# Pipeline orchestration, legacy experiments and report plots
+langgraph==1.1.2
+shap==0.50.0
+matplotlib==3.10.1
+seaborn==0.13.2
+
+# Tests
+pytest==9.0.2
