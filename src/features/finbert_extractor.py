@@ -13,6 +13,9 @@ instead of separate passes. This is acceptable because:
 3. Trade 67% faster runtime for minimal accuracy loss
 """
 
+import os
+os.environ.setdefault("USE_TF", "0")  # don't let transformers import TensorFlow
+
 import pandas as pd
 import numpy as np
 import json

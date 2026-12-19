@@ -182,11 +182,13 @@ def page_analyze():
     if pred.percentile is not None:
         c[0].metric("Rank vs historical calls", f"{pred.percentile:.0f}th percentile")
     c[1].metric("Calibrated P(beats S&P 500, 3 days)", f"{pred.probability:.1%}")
-    c[2].metric("Financials used", pred.financials_as_of or "none (imputed)")
+    c[2].metric("Latest financials used", pred.financials_as_of or "none (imputed)")
     rank = pred.percentile if pred.percentile is not None else 50
     tilt = ("among the more bullish" if rank >= 80 else "among the more bearish" if rank <= 20
             else "in the unremarkable middle of")
-    st.info(f"This call scores {tilt} the {len(predictor.bundle['oof_reference'] or []):,} "
+    ref = predictor.bundle.get("oof_reference")
+    n_ref = 0 if ref is None else len(ref)
+    st.info(f"This call scores {tilt} the {n_ref:,} "
             "historical calls the model was tested on. Honest scale: after calibration the "
             "probability barely moves from 50%, because held-out AUC is only ≈ 0.53. "
             "The ranking carries the information; the edge is small.")

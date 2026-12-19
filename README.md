@@ -155,6 +155,13 @@ tests/                      pipeline, evaluation/statistics, agent routing, infe
 
 ## Limitations
 
+- **Speaker segmentation bug (known, not yet fixed):** the regex segmenter splits at the
+  *first* Q&A marker. In about 26% of calls that's the operator's opening line ("a
+  question-and-answer session will follow"), so management text collapses to the greeting
+  and most of the call is dropped before the Loughran–McDonald and FinBERT features are computed.
+  Inference reproduces this exactly (train/serve parity), so scores are consistent, but the
+  text features are degraded for those calls. Fixing it means re-running segmentation, FinBERT
+  and the evaluation.
 - **FinBERT sees one ~510-token window per call** (just after the operator greeting), not the
   whole transcript, and its "management" and "analyst" sentiment are the same pass. Chunked,
   per-speaker encoding is the obvious next step, but it costs hours on CPU.

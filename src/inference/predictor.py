@@ -10,7 +10,12 @@ output instead of the old seeded mock.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import os
+
+# transformers otherwise imports TensorFlow if it happens to be installed (slow, unused).
+os.environ.setdefault("USE_TF", "0")
+
+from dataclasses import dataclass, field  # noqa: E402
 from typing import Callable
 
 import joblib
@@ -26,7 +31,11 @@ class FinBERTEncoder:
 
     def __init__(self, model_name: str = FINBERT_MODEL):
         import torch
+        import transformers
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+        # Full transcripts exceed 512 tokens before windowing; that warning is expected.
+        transformers.logging.set_verbosity_error()
 
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModelForSequenceClassification.from_pretrained(model_name).eval()
