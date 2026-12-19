@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Notebooks
+.ipynb_checkpoints
+
+# IDEs / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Data: large and partly third-party licensed (transcripts). Never commit.
+data/*
+!data/README.md
+
+# Logs
+logs/
+
+# Secrets
+.env
+*.key
+secrets.json
+config_local.py
+
+# Results: commit only the current evaluation + agent run; legacy outputs stay local
+results/*
+!results/evaluation/
+!results/orchestration/
+
+# Temporary
+*.tmp
+*.bak
+tmp/
+temp/
+
+# Claude Code local settings
+.claude/

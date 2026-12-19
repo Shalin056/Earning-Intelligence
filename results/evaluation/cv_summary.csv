@@ -1,0 +1,10 @@
+config,learner,groups,mean_fold_auc,std_fold_auc,pooled_auc,ci_low,ci_high,p_vs_random
+financial_logreg,logreg,financial,0.5186,0.0156,0.5244,0.5034,0.545,0.011
+financial_xgb,xgb,financial,0.5017,0.0397,0.5026,0.482,0.5224,0.3998
+text_logreg,logreg,text,0.5223,0.0125,0.5257,0.5058,0.5456,0.005
+text_xgb,xgb,text,0.5207,0.0156,0.5193,0.4996,0.5386,0.028
+combined_logreg,logreg,financial+text,0.5279,0.014,0.5335,0.5129,0.5547,0.0005
+combined_xgb,xgb,financial+text,0.5129,0.0238,0.5142,0.4941,0.535,0.084
+full_raw768_xgb,xgb,financial+text+embedding,0.5124,0.0264,0.5115,0.4915,0.5321,0.1329
+full_pca_logreg,logreg,financial+text+embedding,0.5257,0.019,0.5304,0.5104,0.5513,0.0025
+full_pca_xgb,xgb,financial+text+embedding,0.5142,0.032,0.5148,0.4941,0.5347,0.069
