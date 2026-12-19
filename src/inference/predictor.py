@@ -27,7 +27,7 @@ from config import EMBEDDING_DIM, FINBERT_MODEL, MODEL_BUNDLE_PATH
 
 # ── Text featurisation ─────────────────────────────────────────────────
 class FinBERTEncoder:
-    """Lazy FinBERT loader; same window + pooling as Phase 3A feature extraction."""
+    """Lazy FinBERT loader; builds inputs exactly like Phase 3A feature extraction."""
 
     def __init__(self, model_name: str = FINBERT_MODEL):
         import torch
@@ -36,38 +36,26 @@ class FinBERTEncoder:
 
         # Full transcripts exceed 512 tokens before windowing; that warning is expected.
         transformers.logging.set_verbosity_error()
-
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModelForSequenceClassification.from_pretrained(model_name).eval()
         self.device = torch.device("cpu")
 
-    def __call__(self, full_text: str) -> tuple[np.ndarray, np.ndarray]:
-        from src.features.finbert_extractor import finbert_forward, finbert_window
+    def __call__(self, management_text: str, analyst_text: str):
+        from src.features.finbert_extractor import finbert_forward, finbert_inputs
 
-        window = finbert_window(self.tokenizer, full_text)
-        probs, emb = finbert_forward(self.model, self.tokenizer, [window], self.device)
-        return probs[0], emb[0]
-
-
-def finbert_feature_dict(probs: np.ndarray, emb: np.ndarray) -> dict:
-    """Name FinBERT outputs exactly as the training features are named."""
-    neg, neu, pos = (float(v) for v in probs)
-    out = {}
-    # Phase 3A runs one pass over the whole call, so the mgmt/analyst copies are identical.
-    for prefix in ("", "mgmt_", "analyst_"):
-        out[f"{prefix}sentiment_negative"] = neg
-        out[f"{prefix}sentiment_neutral"] = neu
-        out[f"{prefix}sentiment_positive"] = pos
-        out[f"{prefix}sentiment_score"] = pos - neg
-    out["sentiment_divergence"] = 0.0
-    out.update({f"embedding_{j:03d}": float(v) for j, v in enumerate(emb)})
-    return out
+        m_win, a_win = finbert_inputs(self.tokenizer, management_text, analyst_text)
+        m_probs, m_emb = finbert_forward(self.model, self.tokenizer, [m_win], self.device)
+        a_probs = None
+        if a_win is not None:
+            a_probs, _ = finbert_forward(self.model, self.tokenizer, [a_win], self.device)
+            a_probs = a_probs[0]
+        return m_probs[0], a_probs, m_emb[0]
 
 
 class TranscriptFeaturizer:
     """Raw transcript text -> the text/sentiment/embedding features the model expects."""
 
-    def __init__(self, encoder: Callable[[str], tuple[np.ndarray, np.ndarray]] | None = None):
+    def __init__(self, encoder: Callable[[str, str], tuple] | None = None):
         from src.features.nlp_features import NLPFeatureExtractor
         from src.preprocessing.speaker_segmenter import SpeakerSegmenter
         from src.preprocessing.transcript_cleaner import TranscriptCleaner
@@ -94,18 +82,35 @@ class TranscriptFeaturizer:
         segmented = self.segmenter.segment_transcript(cleaned)
         if segmented is None:
             raise ValueError("Could not segment transcript into speakers.")
+        from src.features.finbert_extractor import finbert_feature_dict
+
         nlp = self.nlp.extract_features_from_transcript(segmented) or {}
-        full = (segmented.get("management_text", "") + " " + segmented.get("analyst_text", "")).strip()
-        probs, emb = self.encoder(full or cleaned["full_text_cleaned"])
+        mgmt = segmented.get("management_text", "")
+        analyst = segmented.get("analyst_text", "")
+        if not mgmt.strip() and not analyst.strip():
+            mgmt = cleaned["full_text_cleaned"]
+        m_probs, a_probs, emb = self.encoder(mgmt, analyst)
         if len(emb) != EMBEDDING_DIM:
             raise ValueError(f"Encoder returned {len(emb)} dims, expected {EMBEDDING_DIM}.")
         features = {k: v for k, v in nlp.items() if k not in ("ticker", "quarter", "date")}
-        features.update(finbert_feature_dict(probs, emb))
+        # Same keys as the aligned training data (from SpeakerSegmenter)
+        features.update({
+            "total_management_words": segmented.get("management_word_count", 0),
+            "total_analyst_words": segmented.get("analyst_word_count", 0),
+            "management_analyst_ratio": segmented.get("management_analyst_ratio", 0),
+        })
+        features.update(finbert_feature_dict(m_probs, a_probs, emb))
+
+        def tone(p):
+            return None if p is None else {"negative": float(p[0]), "neutral": float(p[1]),
+                                           "positive": float(p[2])}
+
         diagnostics = {
             "management_words": segmented.get("management_word_count", 0),
             "analyst_words": segmented.get("analyst_word_count", 0),
-            "finbert": {"negative": float(probs[0]), "neutral": float(probs[1]),
-                        "positive": float(probs[2])},
+            "segmentation": segmented.get("segmentation_method"),
+            "finbert": tone(m_probs),            # management tone
+            "finbert_analyst": tone(a_probs),
         }
         return features, diagnostics
 

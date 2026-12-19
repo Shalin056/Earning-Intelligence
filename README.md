@@ -4,12 +4,13 @@
 next-3-day return relative to the S&P 500, beyond what the reported financials already say?
 
 **Answer from 3,535 real S&P 500 earnings calls (2021–2025):** a little, but only a little.
-The selected model reaches an out-of-sample **ROC-AUC of 0.530 (95% CI 0.510–0.551)**
-under walk-forward validation. That's significantly better than a coin flip (p = 0.002), and calls
-in its most bullish decile outperformed the most bearish decile by **+1.11 pp** over 3 days
-(p = 0.03, before trading costs). Call language and reported financials carry about the
-same amount of signal, and simple regularised models beat gradient boosting. Both are
-typical of a market that prices earnings news quickly.
+The selected model reaches an out-of-sample **ROC-AUC of 0.533 (95% CI 0.512–0.554)**
+under walk-forward validation. That's significantly better than a coin flip (p < 0.001), and calls
+in its most bullish decile outperformed the most bearish decile by **+1.47 pp** over 3 days
+(p = 0.004, before trading costs). Call language carries at least as much signal as the
+reported financials, but the gap between them isn't statistically significant, and
+regularised logistic regression beats gradient boosting. Both are typical of a market
+that prices earnings news quickly.
 
 > Personal continuation of a team capstone (FSE 570, Arizona State University, Spring 2026).
 > See [Acknowledgements](#acknowledgements) for what came from the original team project
@@ -28,8 +29,8 @@ quarterly financials ─────┘     to the financials known *before* it 
                                                    │
          ┌─────────────────────────────────────────┴───────────────────────────┐
          ▼                                  ▼                                  ▼
-  FinBERT sentiment + 768-d        Loughran-McDonald tone,            34 financial items
-  embedding (→ 16 PCA comps)       text statistics (55 features)      and ratios
+  FinBERT mgmt/analyst tone        Loughran-McDonald tone,            34 financial items
+  + 768-d embedding (→ 16 PCA)     text statistics (59 features)      and ratios
          └─────────────────────────────────────────┬───────────────────────────┘
                                                    ▼
                     target: 1 if stock return − S&P 500 return over [t+1, t+3] > 0
@@ -47,28 +48,44 @@ All numbers are produced by `python ecrie.py evaluate`; the full report is
 | Feature set | Logistic regression | XGBoost |
 |---|---|---|
 | Financial only | 0.524 [0.503, 0.545] | 0.503 [0.482, 0.522] |
-| Text/sentiment only | 0.526 [0.506, 0.546] | 0.519 [0.500, 0.539] |
-| Financial + text | **0.533** [0.513, 0.555] | 0.514 [0.494, 0.535] |
-| + FinBERT embedding (16 PCA comps) | 0.530 [0.510, 0.551] ← *selected* | 0.515 [0.494, 0.535] |
-| + FinBERT embedding (raw 768 dims) | n/a | 0.512 [0.491, 0.532] |
+| Text/sentiment only | **0.534** [0.513, 0.555] | 0.521 [0.501, 0.543] |
+| Financial + text | **0.534** [0.513, 0.554] | 0.516 [0.495, 0.537] |
+| + FinBERT embedding (16 PCA comps) | 0.533 [0.512, 0.554] ← *selected* | 0.516 [0.496, 0.537] |
+| + FinBERT embedding (raw 768 dims) | n/a | 0.523 [0.502, 0.545] |
 
 *Pooled out-of-fold ROC-AUC [95% bootstrap CI], 5-fold walk-forward CV, 3,150 out-of-fold predictions.*
 
 **What I take from it**
 
 1. **There is a small, statistically real signal.** The selected model's CI excludes 0.5.
-   No feature set beats the financial-only baseline by a statistically significant margin
-   (paired DeLong tests, all p > 0.19), so "language beats financials" isn't supported. They're comparable.
-2. **Model complexity hurts.** XGBoost underperforms logistic regression on every feature
-   set, and the raw 768-d embedding is worse than 16 principal components of it. With this
-   little signal, flexible models fit noise.
-3. **A single train/test split is misleading.** The same model scores 0.554 on the original
-   project's single chronological 70/30 split but 0.530 under 5-fold walk-forward CV. One
-   300-to-1,000-row test window moves AUC by ±0.03 on its own, which is why the headline
-   number here is the walk-forward one.
+   Text features now edge out financials (+0.010 AUC), but no feature set beats the
+   financial-only baseline by a statistically significant margin (paired DeLong tests,
+   all p > 0.24), so "language beats financials" isn't proven. They're comparable.
+2. **Model complexity doesn't help.** XGBoost underperforms logistic regression on every
+   feature set. With this little signal, flexible models fit noise.
+3. **A single train/test split is misleading.** The same model scores 0.540 on the original
+   project's single chronological 70/30 split, identical to the financial-only baseline, while
+   5-fold walk-forward CV separates them. One 300-to-1,000-row test window moves AUC by ±0.03
+   on its own, which is why the headline number here is the walk-forward one.
 4. **Raw scores are overconfident.** Calibration on out-of-fold predictions has a slope of
-   ~0.07, so the dashboard shows Platt-calibrated probabilities (which stay near 50%) and
+   ~0.12, so the dashboard shows Platt-calibrated probabilities (which stay near 50%) and
    ranks each call against historical calls.
+5. **Data bugs mattered more than model choice.** Fixing the two text-pipeline bugs below
+   lifted text-only AUC from 0.526 to 0.534 and the decile spread from +1.11 to +1.47 pp.
+   Swapping learners never moved it that much.
+
+### Text-pipeline bugs fixed in this version
+
+Both were inherited from the original project and affected every text feature:
+
+| Bug | Effect | Fix |
+|---|---|---|
+| The cleaner collapsed all newlines, then the segmenter split at the *first* Q&A keyword. In ~26% of calls that was the operator's intro ("a question-and-answer session will follow"). | Management text shrank to the greeting; median call length used was 3,600 words and 20.7% of calls had under 1,000. | Line structure is kept and speaker turns are parsed. Q&A starts at the operator's hand-over, and management's Q&A answers count as management speech. Median is now 8,674 words, and only 0.3% of calls fall under 1,000. |
+| FinBERT's output was read as `[negative, neutral, positive]`, but `ProsusAI/finbert` is ordered `{0: positive, 1: negative, 2: neutral}`. | Every "sentiment" feature was mislabelled (management looked net-negative). | Probabilities are reordered by label name, with a regression test. |
+
+FinBERT also now strips safe-harbor and non-GAAP boilerplate before choosing its window (it used
+to land on the legal disclaimer), and it runs separate passes for management and analyst speech,
+so `mgmt_`/`analyst_` sentiment and their divergence are real features instead of copies.
 
 ### How the evaluation avoids fooling itself
 
@@ -102,7 +119,7 @@ check_data ─ok─► check_features ─► evaluate_candidate ─pass─► tr
 - **check_features:** if FinBERT embeddings are missing or degenerate, every embedding
   model is removed from the candidate ladder.
 - **evaluate_candidate ⇄ next_candidate:** a loop that runs in practice. On the current data
-  XGBoost + FinBERT fails the gate (CI 0.494–0.535) and the agent falls back to logistic
+  XGBoost + FinBERT fails the gate (AUC 0.516 < 0.52) and the agent falls back to logistic
   regression, which passes. See [`results/orchestration/latest_run.md`](results/orchestration/latest_run.md).
 - **Checkpointing:** compiled with a LangGraph `MemorySaver` checkpointer. The per-step state
   history becomes the run's audit trail, and if a node crashes the run resumes from the last
@@ -126,7 +143,7 @@ python ecrie.py preprocess    # clean, segment speakers, normalise financials, a
 python ecrie.py features      # FinBERT, Loughran-McDonald, integrate, build target
 python ecrie.py evaluate      # walk-forward CV report -> results/evaluation/
 python ecrie.py agent         # quality gates -> model selection -> models/ecrie_model.joblib
-python -m pytest              # 35 tests; real-data checks skip if data/ is absent
+python -m pytest              # 41 tests; real-data checks skip if data/ is absent
 ```
 
 Data lives in `data/` (git-ignored; point `ECRIE_DATA_DIR` elsewhere if you like).
@@ -155,21 +172,15 @@ tests/                      pipeline, evaluation/statistics, agent routing, infe
 
 ## Limitations
 
-- **Speaker segmentation bug (known, not yet fixed):** the regex segmenter splits at the
-  *first* Q&A marker. In about 26% of calls that's the operator's opening line ("a
-  question-and-answer session will follow"), so management text collapses to the greeting
-  and most of the call is dropped before the Loughran–McDonald and FinBERT features are computed.
-  Inference reproduces this exactly (train/serve parity), so scores are consistent, but the
-  text features are degraded for those calls. Fixing it means re-running segmentation, FinBERT
-  and the evaluation.
-- **FinBERT sees one ~510-token window per call** (just after the operator greeting), not the
-  whole transcript, and its "management" and "analyst" sentiment are the same pass. Chunked,
-  per-speaker encoding is the obvious next step, but it costs hours on CPU.
+- **FinBERT sees one ~510-token window per speaker group** (management, analysts), after
+  boilerplate is removed, not the whole transcript. Chunked encoding of every passage is the
+  obvious next step, but it multiplies CPU time (currently ~85 min for 3,535 calls).
 - **Financials:** the dashboard uses each ticker's latest snapshot in the training data, not
   the filing that was current on the date of a newly pasted call.
 - **Three-day horizon only**, gross of trading costs. Survivorship: current S&P 500 constituents only.
-- The speaker segmentation is regex-based and the Loughran–McDonald word lists are an
-  abridged version of the full dictionary.
+- Speaker segmentation is rule-based (speaker-turn parsing, with a keyword fallback for
+  unstructured text). Spot checks look right, but it isn't validated against hand labels.
+  The Loughran–McDonald word lists are an abridged version of the full dictionary.
 
 ## Acknowledgements
 
@@ -179,5 +190,6 @@ The data-collection, preprocessing and feature-extraction modules and the `legac
 experiments come from that project. This repository is my continuation of it, with fresh
 history. The new parts are the walk-forward evaluation with CIs and DeLong tests, the
 leakage-guarded shared model pipeline, calibrated inference behind the dashboard, the
-rewritten LangGraph agent, the single CLI, the test suite, and several data bug fixes. The
+rewritten LangGraph agent, the single CLI, the test suite, the speaker-segmentation and
+FinBERT label-order fixes, and several smaller data bug fixes. The
 original team's dashboard UI isn't included; `app.py` here is a new, smaller dashboard.

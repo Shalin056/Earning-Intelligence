@@ -7,10 +7,11 @@ from src.inference.predictor import EarningsCallPredictor, TranscriptFeaturizer
 from src.models.train_final import train_final_model
 
 
-def stub_encoder(text):
+def stub_encoder(management_text, analyst_text):
     """Deterministic stand-in for FinBERT (no 440 MB model download in tests)."""
-    rng = np.random.default_rng(len(text))
-    return np.array([0.2, 0.5, 0.3]), rng.normal(size=768).astype(np.float32)
+    rng = np.random.default_rng(len(management_text))
+    analyst = np.array([0.4, 0.4, 0.2]) if analyst_text.strip() else None
+    return np.array([0.2, 0.5, 0.3]), analyst, rng.normal(size=768).astype(np.float32)
 
 
 @pytest.fixture(scope="module")
@@ -29,6 +30,8 @@ def test_end_to_end_prediction(toy_df, tmp_path, featurizer, config):
     assert 0 < known.probability < 1 and 0 < unknown.probability < 1
     assert known.financials_as_of is not None and unknown.financials_as_of is None
     assert known.diagnostics["analyst_words"] > 0  # Q&A was segmented
+    assert known.diagnostics["segmentation"] == "turns"
+    assert known.diagnostics["finbert_analyst"] is not None
     c = known.contributions
     assert {"feature", "value", "contribution"} <= set(c.columns)
     assert c["contribution"].abs().is_monotonic_decreasing
@@ -81,3 +84,41 @@ def test_row_to_record_from_hugging_face_schema():
     assert rec["date"] == "2024-02-01" and rec["source"] == "REAL"
     assert "Tim Cook" in rec["full_text"]
     assert row_to_record({"symbol": "X", "quarter": 1, "year": 2024}) is None
+
+
+def test_disclaimers_are_stripped_before_finbert():
+    from src.features.finbert_extractor import finbert_feature_dict, strip_disclaimers
+
+    text = ("Today's call contains forward-looking statements. Actual results may differ "
+            "materially. Please see our Form 10-K. Revenue grew 12% and margins expanded. "
+            "A reconciliation of non-GAAP measures is in the press release. Demand was strong.")
+    assert strip_disclaimers(text) == "Revenue grew 12% and margins expanded. Demand was strong."
+    f = finbert_feature_dict([0.1, 0.2, 0.7], [0.5, 0.3, 0.2], np.zeros(768))
+    assert np.isclose(f["sentiment_divergence"], 0.6 - (-0.3))
+    assert f["sentiment_score"] == f["mgmt_sentiment_score"]
+    assert np.isnan(finbert_feature_dict([0.1, 0.2, 0.7], None, np.zeros(768))["analyst_sentiment_score"])
+
+
+def test_finbert_probs_are_reordered_by_label_name():
+    """ProsusAI/finbert's head is {0: positive, 1: negative, 2: neutral}; outputs must be [neg, neu, pos]."""
+    import torch
+    from types import SimpleNamespace
+
+    from src.features.finbert_extractor import finbert_forward
+
+    class FakeModel:
+        config = SimpleNamespace(id2label={0: "positive", 1: "negative", 2: "neutral"})
+
+        def __call__(self, **inputs):
+            n = inputs["input_ids"].shape[0]
+            logits = torch.log(torch.tensor([[0.7, 0.1, 0.2]])).repeat(n, 1)
+            hidden = torch.ones(n, inputs["input_ids"].shape[1], 768)
+            return SimpleNamespace(logits=logits, hidden_states=[hidden])
+
+    def fake_tokenizer(texts, **_):
+        return {"input_ids": torch.ones(len(texts), 4, dtype=torch.long),
+                "attention_mask": torch.ones(len(texts), 4, dtype=torch.long)}
+
+    probs, emb = finbert_forward(FakeModel(), fake_tokenizer, ["good quarter"], "cpu")
+    assert np.allclose(probs[0], [0.1, 0.2, 0.7])  # negative, neutral, positive
+    assert emb.shape == (1, 768)

@@ -67,6 +67,10 @@ evaluation, oof, predictor = load_eval(), load_oof(), load_predictor()
 selected = evaluation["production_config"] if evaluation else None
 
 
+def fmt_p(p: float) -> str:
+    return "p < 0.001" if p < 0.001 else f"p = {p:.3f}"
+
+
 def decile_text(dec: dict) -> str:
     if not dec:
         return ""
@@ -122,17 +126,24 @@ def page_overview():
     best_text = evaluation["configs"].get("text_logreg", {}).get("pooled", {})
     best_fin = evaluation["configs"].get("financial_logreg", {}).get("pooled", {})
     dec = evaluation.get("deciles", {})
+    aucs = {k: v["pooled"]["auc"] for k, v in evaluation["configs"].items()}
+    lr = max(v for k, v in aucs.items() if k.endswith("logreg"))
+    xg = max(v for k, v in aucs.items() if k.endswith("xgb"))
+    spread = max(aucs.values()) - min(v for k, v in aucs.items() if k != "financial_xgb")
+    complexity = (
+        f"- **Model choice barely matters.** Best logistic regression {lr:.3f} vs best XGBoost "
+        f"{xg:.3f}; every reasonable config lands within {spread:.3f} AUC of the others, with "
+        "overlapping confidence intervals. With this little signal, the features set the ceiling, "
+        "not the learner.")
     st.markdown(f"""
 - **The signal is real but small.** The selected model (`{selected}`) scores AUC
   **{cfg['auc']:.3f}** on {evaluation['cv']['oof_rows']:,} calls it never trained on; the
-  95% CI excludes a coin flip (p = {cfg['p_value_vs_random']:.3f}). That's consistent with
+  95% CI excludes a coin flip ({fmt_p(cfg['p_value_vs_random'])}). That's consistent with
   how efficient markets are around earnings: there's very little left to predict.
 - **Call language holds about as much signal as reported financials.** Text-only AUC
   {best_text.get('auc', float('nan')):.3f} vs financial-only {best_fin.get('auc', float('nan')):.3f};
   the difference isn't statistically significant (see the evaluation report).
-- **Simple beats complex here.** Regularised logistic regression outperforms XGBoost, and
-  the raw 768-d FinBERT embedding does no better than 16 PCA components of it: classic
-  signs of a low signal-to-noise problem where flexible models overfit.
+{complexity}
 {decile_text(dec)}
 """)
     if dec:
@@ -190,7 +201,8 @@ def page_analyze():
     n_ref = 0 if ref is None else len(ref)
     st.info(f"This call scores {tilt} the {n_ref:,} "
             "historical calls the model was tested on. Honest scale: after calibration the "
-            "probability barely moves from 50%, because held-out AUC is only ≈ 0.53. "
+            f"probability barely moves from 50%, because held-out AUC is only "
+            f"≈ {(predictor.bundle.get('cv_metrics') or {}).get('pooled', {}).get('auc', 0.52):.2f}. "
             "The ranking carries the information; the edge is small.")
 
     left, right = st.columns([3, 2])
@@ -204,13 +216,18 @@ def page_analyze():
         st.plotly_chart(fig, use_container_width=True)
     with right:
         st.subheader("Language signals")
-        fb = pred.diagnostics["finbert"]
-        st.plotly_chart(px.pie(names=list(fb), values=list(fb.values()), hole=0.55,
-                               color=list(fb), color_discrete_map={"positive": TEAL, "negative": RED,
-                                                                   "neutral": GREY})
-                        .update_layout(height=230, margin=dict(l=0, r=0, t=10, b=0)),
-                        use_container_width=True)
-        st.caption("FinBERT tone of the call (first ~510 tokens after the greeting).")
+        tones = {"Management": pred.diagnostics["finbert"],
+                 "Analysts": pred.diagnostics.get("finbert_analyst")}
+        rows = [{"speaker": who, "tone": k, "share": v}
+                for who, t in tones.items() if t for k, v in t.items()]
+        fig_t = px.bar(pd.DataFrame(rows), x="share", y="speaker", color="tone", orientation="h",
+                       color_discrete_map={"positive": TEAL, "negative": RED, "neutral": GREY},
+                       category_orders={"tone": ["positive", "neutral", "negative"]})
+        fig_t.update_layout(height=200, margin=dict(l=0, r=0, t=10, b=0), xaxis_tickformat=".0%",
+                            legend=dict(orientation="h", y=-0.35), xaxis_title=None, yaxis_title=None)
+        st.plotly_chart(fig_t, use_container_width=True)
+        st.caption("FinBERT tone of management's and analysts' speech (legal disclaimers removed; "
+                   "one ~510-token window each).")
         st.write(f"Management words: **{pred.diagnostics['management_words']:,}** · "
                  f"Analyst words: **{pred.diagnostics['analyst_words']:,}**")
 

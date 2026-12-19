@@ -1,16 +1,14 @@
 """
-Phase 3A: FinBERT Feature Extraction (ULTRA-OPTIMIZED)
-⚡ OPTIMIZATIONS:
-- Single-pass mode (1 forward pass per transcript instead of 3) = 67% faster
-- Batch size 32 (optimal for CPU)
-- Cache results (instant on subsequent runs)
-- torch.inference_mode() (faster than no_grad)
+Phase 3A: FinBERT feature extraction.
 
-TRADEOFF: Management vs Analyst sentiment are approximated from full text
-instead of separate passes. This is acceptable because:
-1. Full text contains both management and analyst speech
-2. The 768-dim embeddings capture nuanced differences
-3. Trade 67% faster runtime for minimal accuracy loss
+Two FinBERT passes per call (batched, cached):
+  * management speech (prepared remarks + Q&A answers) -> sentiment + 768-d embedding
+  * analyst speech (Q&A questions)                     -> sentiment
+Before windowing, safe-harbor / admin sentences ("forward-looking statements",
+"non-GAAP reconciliation", "webcast replay"...) are removed. Previously the
+single 510-token window landed on that legal disclaimer for most calls, so the
+features described boilerplate rather than what management actually said.
+The same input builder is used for live inference (src/inference/predictor.py).
 """
 
 import os
@@ -46,17 +44,68 @@ def finbert_window(tokenizer, full_text: str) -> str:
 
 
 def finbert_forward(model, tokenizer, texts, device):
-    """One batched FinBERT pass -> (softmax probs [neg, neu, pos], mean-pooled embeddings)."""
+    """One batched FinBERT pass -> (softmax probs [negative, neutral, positive], mean-pooled embeddings)."""
     inputs = tokenizer(texts, return_tensors='pt', truncation=True,
                        max_length=512, padding=True)
     inputs = {k: v.to(device) for k, v in inputs.items()}
     with torch.inference_mode():
         outputs = model(**inputs, output_hidden_states=True)
         probs = torch.nn.functional.softmax(outputs.logits, dim=-1)
+        # ProsusAI/finbert's head is ordered {0: positive, 1: negative, 2: neutral};
+        # reorder to [negative, neutral, positive] by label name, never by position.
+        label_idx = {v.lower(): int(k) for k, v in model.config.id2label.items()}
+        probs = probs[:, [label_idx["negative"], label_idx["neutral"], label_idx["positive"]]]
         mask = inputs['attention_mask'].unsqueeze(-1).float()
         last_hidden = outputs.hidden_states[-1]
         embeddings = (last_hidden * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1e-9)
     return probs.float().cpu().numpy(), embeddings.float().cpu().numpy()
+
+
+_DISCLAIMER_RE = __import__("re").compile(
+    r"forward[- ]?looking|safe harbor|securities and exchange commission|\bsec\b|form 10-?[kq]"
+    r"|risks? and uncertaint|undertakes? no (?:obligation|duty)|actual results (?:could|may|might)"
+    r"|differ materially|results to differ"
+    r"|non-?gaap|reconciliation|webcast|replay|being recorded|press release|investor relations"
+    r"|(?:posted|available) (?:on|at) (?:our|the) (?:website|investor)",
+    __import__("re").IGNORECASE,
+)
+
+
+def strip_disclaimers(text: str) -> str:
+    """Drop sentences that are legal/administrative boilerplate, not business content."""
+    import re
+
+    sentences = re.split(r"(?<=[.!?])\s+", text or "")
+    return " ".join(s for s in sentences if not _DISCLAIMER_RE.search(s)).strip()
+
+
+def finbert_inputs(tokenizer, management_text: str, analyst_text: str):
+    """(management window, analyst window or None) exactly as FinBERT will see them."""
+    mgmt = strip_disclaimers(management_text) or (management_text or " ")
+    analyst = strip_disclaimers(analyst_text)
+    return (finbert_window(tokenizer, mgmt),
+            finbert_window(tokenizer, analyst) if len(analyst.split()) >= 5 else None)
+
+
+def finbert_feature_dict(mgmt_probs, analyst_probs, embedding) -> dict:
+    """Name FinBERT outputs exactly as the training features are named."""
+    out = {}
+    m_neg, m_neu, m_pos = (float(v) for v in mgmt_probs)
+    if analyst_probs is None:
+        a_neg = a_neu = a_pos = float("nan")  # no analyst speech: median-imputed later
+    else:
+        a_neg, a_neu, a_pos = (float(v) for v in analyst_probs)
+    for prefix, (neg, neu, pos) in (("", (m_neg, m_neu, m_pos)),
+                                    ("mgmt_", (m_neg, m_neu, m_pos)),
+                                    ("analyst_", (a_neg, a_neu, a_pos))):
+        out[f"{prefix}sentiment_negative"] = neg
+        out[f"{prefix}sentiment_neutral"] = neu
+        out[f"{prefix}sentiment_positive"] = pos
+        out[f"{prefix}sentiment_score"] = pos - neg
+    # management tone minus analyst tone (NaN when there is no analyst speech)
+    out["sentiment_divergence"] = out["mgmt_sentiment_score"] - out["analyst_sentiment_score"]
+    out.update({f"embedding_{j:03d}": float(v) for j, v in enumerate(embedding)})
+    return out
 
 
 class FinBERTExtractor:
@@ -92,7 +141,7 @@ class FinBERTExtractor:
         
         print(f"✅ FinBERT loaded on device: {self.device}")
         print(f"⚡ Batch size: {self.batch_size}")
-        print(f"⚡ Mode: SINGLE-PASS (3x faster than multi-pass)")
+        print(f"⚡ Mode: management + analyst passes")
         print()
         
         self.extraction_stats = {
@@ -139,164 +188,83 @@ class FinBERTExtractor:
         self.extraction_stats['total_transcripts'] = len(transcripts)
         return transcripts
     
-    @staticmethod
-    def _get_full_text(transcript):
-        """Get full transcript text"""
-        mgmt = (transcript.get('management_text') or 
-                transcript.get('total_management_text') or '')
-        analyst = (transcript.get('analyst_text') or 
-                   transcript.get('total_analyst_text') or '')
-        
-        if not mgmt.strip() and not analyst.strip():
-            full = (transcript.get('full_text_cleaned') or 
-                   transcript.get('full_text') or '')
-            return full.strip() or ' '
-        
-        return (mgmt + ' ' + analyst).strip() or ' '
     
     def _run_batch(self, batch_texts):
         """Run one FinBERT batch - returns probs and embeddings"""
         return finbert_forward(self.model, self.tokenizer, batch_texts, self.device)
     
     def prepare_texts(self, transcripts):
-        """Prepare texts for batch processing"""
-        texts, metadata = [], []
-        
+        """Management and analyst windows for every transcript."""
+        mgmt_texts, analyst_texts, metadata = [], [], []
         for transcript in transcripts:
-            full_text = self._get_full_text(transcript)
-            
-            truncated = finbert_window(self.tokenizer, full_text)
-            
-            texts.append(truncated)
+            mgmt = (transcript.get('management_text') or '')
+            analyst = (transcript.get('analyst_text') or '')
+            if not mgmt.strip() and not analyst.strip():
+                mgmt = transcript.get('full_text_cleaned') or transcript.get('full_text') or ' '
+            m_win, a_win = finbert_inputs(self.tokenizer, mgmt, analyst)
+            mgmt_texts.append(m_win)
+            analyst_texts.append(a_win)
             metadata.append({
                 'ticker': transcript['ticker'],
                 'quarter': transcript.get('quarter', ''),
                 'date': transcript.get('date', ''),
             })
-        
-        return texts, metadata
-    
+        return mgmt_texts, analyst_texts, metadata
+
+    def _encode_all(self, texts, desc):
+        """Batched FinBERT over a list (None entries are skipped)."""
+        probs_out = [None] * len(texts)
+        embs_out = [None] * len(texts)
+        idx = [i for i, t in enumerate(texts) if t is not None]
+        for k in tqdm(range(0, len(idx), self.batch_size), desc=desc):
+            chunk = idx[k:k + self.batch_size]
+            try:
+                probs, embs = self._run_batch([texts[i] for i in chunk])
+                for j, i in enumerate(chunk):
+                    probs_out[i], embs_out[i] = probs[j], embs[j]
+            except Exception as ex:
+                print(f'   ⚠️  Batch error: {ex}')
+                self.extraction_stats['failed'] += len(chunk)
+        return probs_out, embs_out
+
     def extract_all_features(self, transcripts):
-        """Extract features using SINGLE-PASS mode (3x faster)"""
+        """Two FinBERT passes per call: management speech and analyst speech."""
         print("="*60)
-        print("🤖 EXTRACTING FINBERT FEATURES (SINGLE-PASS MODE)")
+        print("🤖 EXTRACTING FINBERT FEATURES (management + analyst passes)")
         print("="*60)
         print()
-        
-        # ── CACHE CHECK ──
+
         cache_path = self.output_dir / 'finbert_features.csv'
         if cache_path.exists():
             cached = pd.read_csv(cache_path)
             if len(cached) == len(transcripts):
-                print(f"⚡ CACHE HIT — {len(cached)} records already extracted")
-                print(f"   Skipping all FinBERT forward passes")
-                print(f"   (Delete {cache_path.name} to force re-extraction)")
-                print()
+                print(f"⚡ CACHE HIT — {len(cached)} records already extracted "
+                      f"(delete {cache_path.name} to force re-extraction)")
                 self.extraction_stats['successfully_extracted'] = len(cached)
                 return cached.to_dict('records')
-        
-        print(f"📊 Processing {len(transcripts)} transcripts...")
-        print(f"   Model: {self.model_name}")
-        print(f"   Device: {self.device}")
-        print(f"   Batch: {self.batch_size}")
-        print(f"   Mode: SINGLE-PASS (1 forward pass per transcript)")
-        print()
-        
-        # Prepare texts
-        print("📝 Preparing texts...")
-        texts, metadata = self.prepare_texts(transcripts)
-        
-        # Measure token lengths
-        import transformers, logging
-        transformers.logging.set_verbosity_error()
-        sample_tokens = [len(self.tokenizer.encode(t, add_special_tokens=False)) 
-                        for t in texts[:10]]
-        transformers.logging.set_verbosity_warning()
-        
-        if sample_tokens:
-            print(f"   Token lengths (first 10): min={min(sample_tokens)}, "
-                  f"max={max(sample_tokens)}, avg={int(sum(sample_tokens)/len(sample_tokens))}")
-            print("   (Tokens 60-570 used — skips greeting boilerplate)")
-            print()
-        
-        # Run batched inference
-        print("⚡ Running FinBERT forward passes...")
-        all_sentiments, all_embeddings = [], []
-        
-        num_batches = (len(texts) + self.batch_size - 1) // self.batch_size
-        for i in tqdm(range(0, len(texts), self.batch_size), 
-                     total=num_batches, desc="FinBERT batches"):
-            batch = texts[i:i + self.batch_size]
-            try:
-                probs, embs = self._run_batch(batch)
-                for j in range(len(batch)):
-                    all_sentiments.append({
-                        'negative': float(probs[j, 0]),
-                        'neutral': float(probs[j, 1]),
-                        'positive': float(probs[j, 2])
-                    })
-                    all_embeddings.append(embs[j])
-            except Exception as ex:
-                print(f'   ⚠️  Batch error: {ex}')
-                for _ in batch:
-                    all_sentiments.append({'negative': 1/3, 'neutral': 1/3, 'positive': 1/3})
-                    all_embeddings.append(np.zeros(768, dtype=np.float32))
-        
-        # Package features
-        print("📦 Packaging features...")
+
+        print(f"📊 Processing {len(transcripts)} transcripts on {self.device}, batch {self.batch_size}")
+        import transformers
+        transformers.logging.set_verbosity_error()  # >512-token inputs are expected pre-windowing
+        mgmt_texts, analyst_texts, metadata = self.prepare_texts(transcripts)
+        n_analyst = sum(t is not None for t in analyst_texts)
+        print(f"   Analyst windows: {n_analyst}/{len(transcripts)}")
+
+        m_probs, m_embs = self._encode_all(mgmt_texts, "FinBERT management")
+        a_probs, _ = self._encode_all(analyst_texts, "FinBERT analyst")
+
         all_features = []
-        
-        for i, (sentiment, embedding, meta) in enumerate(
-            zip(all_sentiments, all_embeddings, metadata)):
-            
-            # SINGLE-PASS: Use full text sentiment for all three
-            # (mgmt, analyst, and full are the same in this mode)
-            features = {
-                # Metadata
-                'ticker': meta['ticker'],
-                'quarter': meta['quarter'],
-                'date': meta['date'],
-                
-                # Full text sentiment
-                'sentiment_negative': sentiment['negative'],
-                'sentiment_neutral': sentiment['neutral'],
-                'sentiment_positive': sentiment['positive'],
-                'sentiment_score': sentiment['positive'] - sentiment['negative'],
-                
-                # Management sentiment (approximated from full text)
-                'mgmt_sentiment_negative': sentiment['negative'],
-                'mgmt_sentiment_neutral': sentiment['neutral'],
-                'mgmt_sentiment_positive': sentiment['positive'],
-                'mgmt_sentiment_score': sentiment['positive'] - sentiment['negative'],
-                
-                # Analyst sentiment (approximated from full text)
-                'analyst_sentiment_negative': sentiment['negative'],
-                'analyst_sentiment_neutral': sentiment['neutral'],
-                'analyst_sentiment_positive': sentiment['positive'],
-                'analyst_sentiment_score': sentiment['positive'] - sentiment['negative'],
-                
-                # Sentiment divergence (will be 0 in single-pass mode)
-                'sentiment_divergence': 0.0
-            }
-            
-            # Add embeddings (768 dimensions)
-            for j, emb_val in enumerate(embedding):
-                features[f'embedding_{j:03d}'] = float(emb_val)
-            
-            all_features.append(features)
+        for meta, mp, emb, ap in zip(metadata, m_probs, m_embs, a_probs):
+            if mp is None:  # failed batch: neutral placeholder, zero embedding
+                mp, emb = np.array([1/3, 1/3, 1/3]), np.zeros(768, dtype=np.float32)
+            all_features.append({**meta, **finbert_feature_dict(mp, ap, emb)})
             self.extraction_stats['successfully_extracted'] += 1
-        
-        print()
-        print("="*60)
-        print("📊 EXTRACTION SUMMARY")
-        print("="*60)
+
         print()
         print(f"Total transcripts:       {self.extraction_stats['total_transcripts']}")
         print(f"Successfully extracted:  {self.extraction_stats['successfully_extracted']}")
-        print(f"Failed:                  {self.extraction_stats['failed']}")
-        print(f"Success rate:            {self.extraction_stats['successfully_extracted']/self.extraction_stats['total_transcripts']:.1%}")
+        print(f"Failed (batch errors):   {self.extraction_stats['failed']}")
         print()
-        
         return all_features
     
     def save_features(self, features):
@@ -377,12 +345,6 @@ class FinBERTExtractor:
             print()
             print(f"📁 Features saved to: {self.output_dir}")
             print(f"📝 Log saved to: {self.log_file}")
-            print()
-            print("⚡ SINGLE-PASS MODE NOTES:")
-            print("   - Runtime: 67% faster than 3-pass mode")
-            print("   - Mgmt/Analyst sentiment: approximated from full text")
-            print("   - Sentiment divergence: always 0 (acceptable tradeoff)")
-            print("   - 768-dim embeddings: still capture all nuance")
             print()
             print("✅ Ready for Phase 3B: Additional NLP Features")
             print()
