@@ -18,6 +18,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from config import EVALUATION_DIR, MODEL_BUNDLE_PATH, PROJECT_ROOT, RESULTS_DIR
+from src.inference.feature_names import friendly_name
 
 st.set_page_config(page_title="ECRIE — Earnings Call Intelligence", page_icon="📈", layout="wide")
 
@@ -183,7 +184,7 @@ def page_analyze():
         return
 
     samples = load_samples()
-    sources = (["Sample call"] if samples else []) + ["Paste text", "Upload a .txt file"]
+    sources = (["Sample call"] if samples else []) + ["Paste text", "Upload a file"]
     source = st.radio("Transcript source", sources, horizontal=True)
     text, ticker = "", ""
     if source == "Sample call":
@@ -207,7 +208,12 @@ def page_analyze():
                               help="Only S&P 500 tickers in the training data are listed.")
         ticker = "" if picked == "(unknown)" else picked
 
-    if st.button("Analyze", type="primary", disabled=not text.strip()):
+    # The button is never disabled: a pasted text only reaches the app when the box loses
+    # focus, so a disabled button would swallow the first click after pasting.
+    clicked = st.button("Analyze", type="primary")
+    if clicked and not text.strip():
+        st.warning("Pick a sample call, or paste or upload a transcript first.")
+    elif clicked:
         try:
             with st.spinner("Cleaning → splitting speakers → FinBERT → scoring "
                             "(the first run also loads FinBERT, about 30 seconds)…"):
@@ -232,12 +238,13 @@ def show_result(pred):
         st.warning(w)
     c = st.columns(3)
     if pred.percentile is not None:
-        c[0].metric("Rank vs past calls", f"{ordinal(pred.percentile)} percentile",
+        c[0].metric("Percentile vs past calls", ordinal(pred.percentile),
                     help="Where this call's score sits among 3,150 past calls the model was "
                          "tested on. 90th = more bullish than 90% of them.")
-    c[1].metric("Chance it beats the S&P 500 over 3 days", f"{pred.probability:.1%}",
-                help="Calibrated probability. It stays close to 50% because the signal is weak.")
-    c[2].metric("Financials used", pred.financials_as_of or "none",
+    c[1].metric("Chance to beat S&P 500", f"{pred.probability:.1%}",
+                help="Calibrated probability that the stock beats the S&P 500 over the next "
+                     "3 trading days. It stays close to 50% because the signal is weak.")
+    c[2].metric("Financials as of", pred.financials_as_of or "none",
                 help="Latest financial statement for the ticker in the training data. "
                      "With no ticker, typical values are used.")
     rank = pred.percentile if pred.percentile is not None else 50
@@ -251,11 +258,15 @@ def show_result(pred):
     left, right = st.columns([3, 2])
     with left:
         st.subheader("What drove this score")
+        st.caption("Green bars pushed the score up (bullish), red bars pushed it down (bearish).")
         top = pred.contributions.head(12).iloc[::-1]
-        fig = go.Figure(go.Bar(x=top["contribution"], y=top["feature"], orientation="h",
+        fig = go.Figure(go.Bar(x=top["contribution"], y=[friendly_name(f) for f in top["feature"]],
+                               orientation="h", customdata=top["feature"],
+                               hovertemplate="%{y}<br>model column: %{customdata}"
+                                             "<br>push: %{x:+.3f}<extra></extra>",
                                marker_color=[TEAL if v > 0 else RED for v in top["contribution"]]))
         fig.update_layout(height=420, margin=dict(l=10, r=10, t=10, b=10),
-                          xaxis_title="Push on the score (green = bullish, red = bearish)")
+                          xaxis_title="← bearish · bullish →")
         st.plotly_chart(fig, use_container_width=True)
     with right:
         st.subheader("Tone of the call")

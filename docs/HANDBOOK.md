@@ -231,7 +231,7 @@ about 2.7 GB; the app uses about 0.9 GB.
 
 | Case | What happens |
 |---|---|
-| Empty box, or only spaces | The Analyze button stays disabled. |
+| Empty box, or only spaces | Clicking Analyze asks you to pick a sample or paste a transcript first. (The button is never greyed out, so the first click after pasting always works.) |
 | A word, a sentence, anything under 200 words | Message: too short to be an earnings call (real calls have 264 to 40,000 words). |
 | 200 to 1,000 words | Scored, with a warning that it's shorter than 99% of training calls. |
 | Numbers only, symbols, another language | Message: doesn't look like an English earnings-call transcript. (Detected by the share of very common English words: at least 22% in every real call, while the cutoff is 15%.) |

@@ -31,3 +31,21 @@ def test_backtest_with_one_ticker_shows_a_note_not_an_error():
     app.multiselect[0].set_value([one_ticker]).run()
     assert not app.exception
     assert any("too few for the charts" in box.value for box in app.info)
+
+
+
+def test_feature_names_are_readable():
+    from src.inference.feature_names import friendly_name
+
+    assert friendly_name("finbert_pc3") == "FinBERT language pattern 3"
+    assert friendly_name("financial_Gross_Profit") == "Gross Profit (financials)"
+    assert friendly_name("analyst_lm_negative_count") == "Analyst word-list negative count"
+    assert friendly_name("mgmt_sentiment_positive") == "Management FinBERT tone: positive"
+
+
+def test_analyze_with_an_empty_box_explains_what_to_do():
+    app = open_app()                                  # opens on the "Try it" page
+    app.main.radio[0].set_value("Paste text").run()   # the transcript-source picker
+    app.main.button[0].click().run()
+    assert not app.exception
+    assert any("paste or upload a transcript first" in box.value for box in app.warning)
