@@ -1,409 +1,161 @@
 """
-Phase 1C: Financial Statements Collection
-Collects quarterly financial data for S&P 500 companies
+Step 1c: quarterly financial statements for every ticker, from Yahoo Finance.
+
+Yahoo's quarterly statements often reach back only 4-5 quarters, which leaves
+older calls with no financials to match. So each statement is topped up with
+any extra periods from the longer quarterly endpoint and from the annual
+statements (an annual report also gives a data point for that date).
+
+Output (data/raw/financial/):
+    income_statements.csv, balance_sheets.csv, cashflows.csv   raw statements, one row per period
+    financial_features.csv   the 28 line items the model uses, one row per ticker and period
+    collection_log.csv       which tickers succeeded and which failed
 """
+
+from __future__ import annotations
+
+import logging
+import time
 
 import pandas as pd
 import yfinance as yf
-from pathlib import Path
-from datetime import datetime
-import time
-import sys
 from tqdm import tqdm
-import warnings
-warnings.filterwarnings('ignore')
 
-# Add project root to path
-project_root = Path(__file__).parent.parent.parent
-sys.path.append(str(project_root))
+from config import RAW_DATA_DIR
+from src.data_collection.market_data import save_collection_log
 
-from config import RAW_DATA_DIR, LOGS_DIR, START_DATE, END_DATE
+log = logging.getLogger(__name__)
 
-class FinancialStatementsCollector:
-    """
-    Collects quarterly financial statements from Yahoo Finance
-    """
-    
-    def __init__(self, tickers):
-        self.tickers = tickers
-        
-        self.output_dir = RAW_DATA_DIR / 'financial'
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        
-        self.log_file = LOGS_DIR / 'data_collection' / 'financial_statements.log'
-        self.log_file.parent.mkdir(parents=True, exist_ok=True)
-        
-        self.failed_tickers = []
-        self.successful_tickers = []
-        
-        # Storage for collected data
-        self.all_income_statements = []
-        self.all_balance_sheets = []
-        self.all_cashflows = []
-    
-    def collect_financials_for_ticker(self, ticker):
-        """
-        Collect all financial statements for a single ticker.
+PAUSE_SECONDS = 0.15   # between tickers, to be polite to Yahoo Finance
 
-        FIX: yfinance's quarterly_income_stmt only returns the most recent
-        4-5 quarters by default for many tickers. For tickers whose earliest
-        available quarter is Q3/Q4 2024, any real transcript from Q2/Q3 2024
-        cannot find a matching financial record in Phase 2D (all financial
-        records are dated AFTER the transcript → 'all_future' → dropped).
+# Our feature name -> Yahoo's line-item name, per statement.
+INCOME_ITEMS = {
+    "Total_Revenue": "Total Revenue", "Gross_Profit": "Gross Profit",
+    "Operating_Income": "Operating Income", "Net_Income": "Net Income",
+    "EBIT": "EBIT", "EBITDA": "EBITDA", "Operating_Expense": "Operating Expense",
+    "Interest_Expense": "Interest Expense", "Tax_Provision": "Tax Provision",
+    "Diluted_EPS": "Diluted EPS",
+}
+BALANCE_ITEMS = {
+    "Total_Assets": "Total Assets",
+    "Total_Liabilities": "Total Liabilities Net Minority Interest",
+    "Total_Equity": "Total Equity Gross Minority Interest",
+    "Current_Assets": "Current Assets", "Current_Liabilities": "Current Liabilities",
+    "Cash_And_Equivalents": "Cash And Cash Equivalents", "Total_Debt": "Total Debt",
+    "Retained_Earnings": "Retained Earnings", "Working_Capital": "Working Capital",
+    "Inventories": "Inventory",
+}
+CASHFLOW_ITEMS = {
+    "Operating_Cash_Flow": "Operating Cash Flow", "Investing_Cash_Flow": "Investing Cash Flow",
+    "Financing_Cash_Flow": "Financing Cash Flow", "Free_Cash_Flow": "Free Cash Flow",
+    "Capital_Expenditure": "Capital Expenditure", "Dividend_Paid": "Cash Dividends Paid",
+    "Repurchase_Of_Stock": "Repurchase Of Capital Stock", "Change_In_Cash": "Changes In Cash",
+}
 
-        Strategy: fetch quarterly statements AND annual statements, then
-        combine and deduplicate so we get the deepest history available.
-        Also try the get_financials() call which sometimes returns more periods.
-        """
+
+# Yahoo sometimes reports a line item under another name; use it when the usual one is missing.
+# (Since late 2026 many companies show only "Operating Revenue", no "Total Revenue".)
+ALTERNATIVE_NAMES = {"Total Revenue": ["Operating Revenue"]}
+
+
+def add_new_periods(statement: pd.DataFrame | None, extra: pd.DataFrame | None):
+    """Add the period columns of `extra` that `statement` doesn't already have."""
+    if statement is None or extra is None or extra.empty:
+        return statement
+    new_periods = [period for period in extra.columns if period not in statement.columns]
+    return pd.concat([statement, extra[new_periods]], axis=1) if new_periods else statement
+
+
+def to_rows(statement: pd.DataFrame | None, ticker: str) -> pd.DataFrame:
+    """Yahoo gives line items as rows and periods as columns; flip to one row per period."""
+    rows = pd.DataFrame() if statement is None or statement.empty else statement.T
+    rows["Ticker"] = ticker
+    rows = rows.reset_index()
+    return rows.rename(columns={rows.columns[0]: "Date"})
+
+
+def optional(fetch):
+    """Extra history is a bonus: if Yahoo fails to provide it, carry on without it."""
+    try:
+        return fetch()
+    except Exception as error:  # noqa: BLE001  (any failure here just means less history)
+        log.debug("Extra history unavailable: %s", error)
+        return None
+
+
+def download_statements(ticker: str):
+    """(income, balance, cash flow) rows for one ticker, or None if there is no income statement."""
+    stock = yf.Ticker(ticker)
+    income = stock.quarterly_income_stmt
+    if income is None or income.empty:
+        return None
+    balance, cashflow = stock.quarterly_balance_sheet, stock.quarterly_cashflow
+
+    longer_history = optional(lambda: stock.get_income_stmt(freq="quarterly", as_dict=False))
+    income = add_new_periods(income, longer_history)
+    annual_income = optional(lambda: stock.income_stmt)
+    if annual_income is not None and not annual_income.empty:
+        income = add_new_periods(income, annual_income)
+        balance = add_new_periods(balance, optional(lambda: stock.balance_sheet))
+        cashflow = add_new_periods(cashflow, optional(lambda: stock.cashflow))
+    return to_rows(income, ticker), to_rows(balance, ticker), to_rows(cashflow, ticker)
+
+
+def pick_items(statements: pd.DataFrame, items: dict[str, str]) -> pd.DataFrame:
+    """Ticker, Date and the chosen line items (empty if Yahoo didn't report one)."""
+    picked = statements[["Ticker", "Date"]].copy()
+    for name, yahoo_name in items.items():
+        column = statements.get(yahoo_name)                  # None if Yahoo didn't report it
+        for alternative in ALTERNATIVE_NAMES.get(yahoo_name, []):
+            if alternative in statements:
+                fallback = statements[alternative]
+                column = fallback if column is None else column.fillna(fallback)
+        picked[name] = column
+    return picked
+
+
+def extract_features(income: pd.DataFrame, balance: pd.DataFrame,
+                     cashflow: pd.DataFrame) -> pd.DataFrame:
+    """One row per income-statement period, with the matching balance sheet and cash flow."""
+    keys = ["Ticker", "Date"]
+    features = pick_items(income, INCOME_ITEMS)
+    for statements, items in ((balance, BALANCE_ITEMS), (cashflow, CASHFLOW_ITEMS)):
+        matched = pick_items(statements, items).drop_duplicates(keys)   # first row per period
+        features = features.merge(matched, on=keys, how="left")
+    return features
+
+
+def run(tickers: list[str]) -> pd.DataFrame:
+    incomes, balances, cashflows, succeeded, failed = [], [], [], [], []
+    for ticker in tqdm(tickers, desc="Financial statements"):
         try:
-            stock = yf.Ticker(ticker)
+            statements = download_statements(ticker)
+        except Exception as error:  # noqa: BLE001  (yfinance raises many types; one bad ticker must not stop the run)
+            log.warning("%s: %s", ticker, error)
+            statements = None
+        if statements is None:
+            failed.append(ticker)
+        else:
+            income, balance, cashflow = statements
+            incomes.append(income)
+            balances.append(balance)
+            cashflows.append(cashflow)
+            succeeded.append(ticker)
+        time.sleep(PAUSE_SECONDS)
 
-            # ── Primary: quarterly statements ──────────────────────────
-            income_stmt   = stock.quarterly_income_stmt
-            balance_sheet = stock.quarterly_balance_sheet
-            cashflow      = stock.quarterly_cashflow
+    if not incomes:
+        raise RuntimeError("No financial statements were downloaded for any ticker.")
+    income, balance, cashflow = (pd.concat(parts, ignore_index=True)
+                                 for parts in (incomes, balances, cashflows))
+    features = extract_features(income, balance, cashflow)
 
-            if income_stmt is None or income_stmt.empty:
-                return None, None, None
-
-            # ── Secondary: try to get additional history via get_income_stmt ──
-            # Some yfinance versions expose more periods through this API
-            try:
-                extra_inc = stock.get_income_stmt(freq='quarterly', as_dict=False)
-                if extra_inc is not None and not extra_inc.empty:
-                    # Merge: keep all unique date columns
-                    existing_dates = set(income_stmt.columns)
-                    new_dates      = set(extra_inc.columns) - existing_dates
-                    if new_dates:
-                        income_stmt = pd.concat(
-                            [income_stmt, extra_inc[list(new_dates)]], axis=1
-                        )
-            except Exception:
-                pass  # older yfinance versions don't have get_income_stmt
-
-            # ── Fallback: annual statements give older data points ──────
-            # Quarterly reports are typically released ~45 days after quarter end.
-            # Annual 10-K data for FY2023 contains Q4 2023 figures which can
-            # substitute when quarterly history doesn't go far enough.
-            try:
-                annual_inc = stock.income_stmt          # annual
-                annual_bs  = stock.balance_sheet
-                annual_cf  = stock.cashflow
-
-                if annual_inc is not None and not annual_inc.empty:
-                    existing_dates = set(income_stmt.columns)
-                    new_dates      = set(annual_inc.columns) - existing_dates
-                    if new_dates:
-                        income_stmt = pd.concat(
-                            [income_stmt, annual_inc[list(new_dates)]], axis=1
-                        )
-                    if balance_sheet is not None and annual_bs is not None:
-                        existing_bs = set(balance_sheet.columns)
-                        new_bs      = set(annual_bs.columns) - existing_bs
-                        if new_bs:
-                            balance_sheet = pd.concat(
-                                [balance_sheet, annual_bs[list(new_bs)]], axis=1
-                            )
-                    if cashflow is not None and annual_cf is not None:
-                        existing_cf = set(cashflow.columns)
-                        new_cf      = set(annual_cf.columns) - existing_cf
-                        if new_cf:
-                            cashflow = pd.concat(
-                                [cashflow, annual_cf[list(new_cf)]], axis=1
-                            )
-            except Exception:
-                pass
-
-            # ── Transpose: dates → rows ─────────────────────────────────
-            income_stmt   = income_stmt.T
-            balance_sheet = balance_sheet.T if balance_sheet is not None and not balance_sheet.empty else pd.DataFrame()
-            cashflow      = cashflow.T      if cashflow      is not None and not cashflow.empty      else pd.DataFrame()
-
-            # Add ticker column
-            income_stmt['Ticker']   = ticker
-            balance_sheet['Ticker'] = ticker
-            cashflow['Ticker']      = ticker
-
-            # Reset index to make dates a column
-            income_stmt.reset_index(inplace=True)
-            balance_sheet.reset_index(inplace=True)
-            cashflow.reset_index(inplace=True)
-
-            # Rename index column (handles both 'index' and Timestamp index names)
-            for df in [income_stmt, balance_sheet, cashflow]:
-                if 'index' in df.columns:
-                    df.rename(columns={'index': 'Date'}, inplace=True)
-                elif df.columns[0] != 'Date':
-                    df.rename(columns={df.columns[0]: 'Date'}, inplace=True)
-
-            return income_stmt, balance_sheet, cashflow
-
-        except Exception as e:
-            self._log_error(f"{ticker}: {e}")
-            return None, None, None
-    
-    def collect_all_financials(self):
-        """
-        Collect financial statements for all tickers
-        """
-        print("="*60)
-        print("PHASE 1C: FINANCIAL STATEMENTS COLLECTION")
-        print("="*60)
-        print()
-        print(f"📊 Tickers to process: {len(self.tickers)}")
-        print(f"📋 Collecting: Income Statements, Balance Sheets, Cash Flows")
-        print()
-        
-        # Progress bar
-        for ticker in tqdm(self.tickers, desc="Collecting financial statements"):
-            income, balance, cashflow = self.collect_financials_for_ticker(ticker)
-            
-            if income is not None and not income.empty:
-                self.all_income_statements.append(income)
-                self.all_balance_sheets.append(balance)
-                self.all_cashflows.append(cashflow)
-                self.successful_tickers.append(ticker)
-            else:
-                self.failed_tickers.append(ticker)
-            
-            # Rate limiting
-            time.sleep(0.15)
-        
-        # Combine all data
-        print()
-        print("="*60)
-        print("📊 COMBINING DATA...")
-        print("="*60)
-        
-        combined_income = None
-        combined_balance = None
-        combined_cashflow = None
-        
-        if self.all_income_statements:
-            combined_income = pd.concat(self.all_income_statements, ignore_index=True)
-            print(f"✅ Income Statements: {len(combined_income):,} records")
-        
-        if self.all_balance_sheets:
-            combined_balance = pd.concat(self.all_balance_sheets, ignore_index=True)
-            print(f"✅ Balance Sheets: {len(combined_balance):,} records")
-        
-        if self.all_cashflows:
-            combined_cashflow = pd.concat(self.all_cashflows, ignore_index=True)
-            print(f"✅ Cash Flows: {len(combined_cashflow):,} records")
-        
-        print()
-        print("="*60)
-        print("📊 COLLECTION SUMMARY")
-        print("="*60)
-        print(f"✅ Successful: {len(self.successful_tickers)}/{len(self.tickers)}")
-        print(f"❌ Failed: {len(self.failed_tickers)}/{len(self.tickers)}")
-        
-        if self.failed_tickers:
-            print(f"\n⚠️  Failed tickers: {', '.join(self.failed_tickers[:10])}")
-            if len(self.failed_tickers) > 10:
-                print(f"   ... and {len(self.failed_tickers) - 10} more")
-        
-        print()
-        
-        return combined_income, combined_balance, combined_cashflow
-    
-    def extract_key_features(self, income_df, balance_df, cashflow_df):
-        """
-        Extract the 28 key financial features mentioned in the proposal
-        """
-        print("="*60)
-        print("📊 EXTRACTING KEY FINANCIAL FEATURES")
-        print("="*60)
-        print()
-        
-        # Create a master dataframe
-        features_list = []
-        
-        # Get unique ticker-date combinations
-        if income_df is not None:
-            for ticker in income_df['Ticker'].unique():
-                ticker_income = income_df[income_df['Ticker'] == ticker]
-                ticker_balance = balance_df[balance_df['Ticker'] == ticker] if balance_df is not None else pd.DataFrame()
-                ticker_cashflow = cashflow_df[cashflow_df['Ticker'] == ticker] if cashflow_df is not None else pd.DataFrame()
-                
-                for idx, row in ticker_income.iterrows():
-                    date = row['Date']
-                    
-                    # Find matching balance sheet and cashflow
-                    balance_row = ticker_balance[ticker_balance['Date'] == date]
-                    cashflow_row = ticker_cashflow[ticker_cashflow['Date'] == date]
-                    
-                    # Extract features
-                    feature_dict = {
-                        'Ticker': ticker,
-                        'Date': date,
-                        
-                        # Income Statement Features (10)
-                        'Total_Revenue': row.get('Total Revenue', None),
-                        'Gross_Profit': row.get('Gross Profit', None),
-                        'Operating_Income': row.get('Operating Income', None),
-                        'Net_Income': row.get('Net Income', None),
-                        'EBIT': row.get('EBIT', None),
-                        'EBITDA': row.get('EBITDA', None),
-                        'Operating_Expense': row.get('Operating Expense', None),
-                        'Interest_Expense': row.get('Interest Expense', None),
-                        'Tax_Provision': row.get('Tax Provision', None),
-                        'Diluted_EPS': row.get('Diluted EPS', None),
-                        
-                        # Balance Sheet Features (10)
-                        'Total_Assets': balance_row['Total Assets'].values[0] if not balance_row.empty and 'Total Assets' in balance_row.columns else None,
-                        'Total_Liabilities': balance_row['Total Liabilities Net Minority Interest'].values[0] if not balance_row.empty and 'Total Liabilities Net Minority Interest' in balance_row.columns else None,
-                        'Total_Equity': balance_row['Total Equity Gross Minority Interest'].values[0] if not balance_row.empty and 'Total Equity Gross Minority Interest' in balance_row.columns else None,
-                        'Current_Assets': balance_row['Current Assets'].values[0] if not balance_row.empty and 'Current Assets' in balance_row.columns else None,
-                        'Current_Liabilities': balance_row['Current Liabilities'].values[0] if not balance_row.empty and 'Current Liabilities' in balance_row.columns else None,
-                        'Cash_And_Equivalents': balance_row['Cash And Cash Equivalents'].values[0] if not balance_row.empty and 'Cash And Cash Equivalents' in balance_row.columns else None,
-                        'Total_Debt': balance_row['Total Debt'].values[0] if not balance_row.empty and 'Total Debt' in balance_row.columns else None,
-                        'Retained_Earnings': balance_row['Retained Earnings'].values[0] if not balance_row.empty and 'Retained Earnings' in balance_row.columns else None,
-                        'Working_Capital': balance_row['Working Capital'].values[0] if not balance_row.empty and 'Working Capital' in balance_row.columns else None,
-                        'Inventories': balance_row['Inventory'].values[0] if not balance_row.empty and 'Inventory' in balance_row.columns else None,
-                        
-                        # Cash Flow Features (8)
-                        'Operating_Cash_Flow': cashflow_row['Operating Cash Flow'].values[0] if not cashflow_row.empty and 'Operating Cash Flow' in cashflow_row.columns else None,
-                        'Investing_Cash_Flow': cashflow_row['Investing Cash Flow'].values[0] if not cashflow_row.empty and 'Investing Cash Flow' in cashflow_row.columns else None,
-                        'Financing_Cash_Flow': cashflow_row['Financing Cash Flow'].values[0] if not cashflow_row.empty and 'Financing Cash Flow' in cashflow_row.columns else None,
-                        'Free_Cash_Flow': cashflow_row['Free Cash Flow'].values[0] if not cashflow_row.empty and 'Free Cash Flow' in cashflow_row.columns else None,
-                        'Capital_Expenditure': cashflow_row['Capital Expenditure'].values[0] if not cashflow_row.empty and 'Capital Expenditure' in cashflow_row.columns else None,
-                        'Dividend_Paid': cashflow_row['Cash Dividends Paid'].values[0] if not cashflow_row.empty and 'Cash Dividends Paid' in cashflow_row.columns else None,
-                        'Repurchase_Of_Stock': cashflow_row['Repurchase Of Capital Stock'].values[0] if not cashflow_row.empty and 'Repurchase Of Capital Stock' in cashflow_row.columns else None,
-                        'Change_In_Cash': cashflow_row['Changes In Cash'].values[0] if not cashflow_row.empty and 'Changes In Cash' in cashflow_row.columns else None,
-                    }
-                    
-                    features_list.append(feature_dict)
-        
-        features_df = pd.DataFrame(features_list)
-        
-        print(f"✅ Extracted features for {len(features_df):,} ticker-quarter combinations")
-        print(f"✅ Total features: {len(features_df.columns) - 2} (excluding Ticker and Date)")
-        print()
-        
-        # Show feature completeness
-        print("📊 Feature Completeness:")
-        completeness = (features_df.notna().sum() / len(features_df) * 100).round(1)
-        for col in features_df.columns:
-            if col not in ['Ticker', 'Date']:
-                print(f"   {col}: {completeness[col]:.1f}%")
-        
-        print()
-        
-        return features_df
-    
-    def save_data(self, income_df, balance_df, cashflow_df, features_df):
-        """
-        Save all financial data
-        """
-        try:
-            print("="*60)
-            print("💾 SAVING DATA")
-            print("="*60)
-            print()
-            
-            # Save raw statements
-            if income_df is not None:
-                income_path = self.output_dir / 'income_statements.csv'
-                income_df.to_csv(income_path, index=False)
-                print(f"✅ Income statements saved: {income_path}")
-                print(f"   Size: {income_path.stat().st_size / (1024*1024):.2f} MB")
-            
-            if balance_df is not None:
-                balance_path = self.output_dir / 'balance_sheets.csv'
-                balance_df.to_csv(balance_path, index=False)
-                print(f"✅ Balance sheets saved: {balance_path}")
-                print(f"   Size: {balance_path.stat().st_size / (1024*1024):.2f} MB")
-            
-            if cashflow_df is not None:
-                cashflow_path = self.output_dir / 'cashflows.csv'
-                cashflow_df.to_csv(cashflow_path, index=False)
-                print(f"✅ Cash flows saved: {cashflow_path}")
-                print(f"   Size: {cashflow_path.stat().st_size / (1024*1024):.2f} MB")
-            
-            # Save extracted features
-            if features_df is not None:
-                features_path = self.output_dir / 'financial_features.csv'
-                features_df.to_csv(features_path, index=False)
-                print(f"✅ Financial features saved: {features_path}")
-                print(f"   Size: {features_path.stat().st_size / (1024*1024):.2f} MB")
-            
-            # Save collection log
-            log_data = {
-                'Successful_Tickers': self.successful_tickers,
-                'Failed_Tickers': self.failed_tickers
-            }
-            log_df = pd.DataFrame(dict([(k, pd.Series(v)) for k, v in log_data.items()]))
-            log_path = self.output_dir / 'collection_log.csv'
-            log_df.to_csv(log_path, index=False)
-            print(f"✅ Collection log saved: {log_path}")
-            
-            print()
-            return True
-            
-        except Exception as e:
-            print(f"❌ Error saving data: {e}")
-            return False
-    
-    def _log_error(self, error_msg):
-        """Log errors"""
-        with open(self.log_file, 'a') as f:
-            f.write(f"{datetime.now()} - {error_msg}\n")
-    
-    def run(self):
-        """
-        Execute complete financial statements collection workflow
-        """
-        # Collect all financial statements
-        income_df, balance_df, cashflow_df = self.collect_all_financials()
-        
-        # Extract key features
-        features_df = None
-        if income_df is not None:
-            features_df = self.extract_key_features(income_df, balance_df, cashflow_df)
-        
-        # Save data
-        if income_df is not None:
-            success = self.save_data(income_df, balance_df, cashflow_df, features_df)
-            
-            if success:
-                print("="*60)
-                print("✅ PHASE 1C COMPLETE")
-                print("="*60)
-                print(f"\n📁 Data saved to: {self.output_dir}")
-                
-                # Calculate success rate
-                success_rate = len(self.successful_tickers) / len(self.tickers)
-                print(f"\n📊 Success Rate: {success_rate:.1%}")
-                
-                if success_rate >= 0.85:
-                    print("✅ Success rate meets threshold (≥85%)")
-                else:
-                    print("⚠️  Success rate below 85% threshold")
-                
-                print("\n✅ Ready for Phase 1D: Earnings Call Transcripts Collection")
-                
-                return income_df, balance_df, cashflow_df, features_df
-        
-        return None, None, None, None
-
-def main():
-    """Main execution"""
-    # Load tickers
-    ticker_path = RAW_DATA_DIR / 'market' / 'sp500_tickers.csv'
-    
-    if not ticker_path.exists():
-        print("❌ Ticker file not found. Please run Phase 1A first.")
-        return
-    
-    tickers_df = pd.read_csv(ticker_path)
-    tickers = tickers_df['Ticker'].tolist()
-    
-    # Collect financial statements
-    collector = FinancialStatementsCollector(tickers)
-    income, balance, cashflow, features = collector.run()
-    
-    return income, balance, cashflow, features
-
-if __name__ == "__main__":
-    main()
+    output_dir = RAW_DATA_DIR / "financial"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    income.to_csv(output_dir / "income_statements.csv", index=False)
+    balance.to_csv(output_dir / "balance_sheets.csv", index=False)
+    cashflow.to_csv(output_dir / "cashflows.csv", index=False)
+    features.to_csv(output_dir / "financial_features.csv", index=False)
+    save_collection_log(output_dir, succeeded, failed)
+    log.info("Financial statements: %d of %d tickers, %s periods",
+             len(succeeded), len(tickers), f"{len(features):,}")
+    return features

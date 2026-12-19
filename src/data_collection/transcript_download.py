@@ -12,11 +12,14 @@ script to JSON) and the synthetic-transcript generator, which is gone entirely.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import Counter
 from pathlib import Path
 
 from config import RAW_DATA_DIR, TRANSCRIPT_DATASET
+
+log = logging.getLogger(__name__)
 
 QA_RE = re.compile(
     r"Questions?\s+and\s+Answers?|Q\s*&\s*A\s+Session|Q\s*&\s*A\b|Question\s+Session"
@@ -53,6 +56,7 @@ def render_transcript(row: dict) -> str | None:
 
 
 def row_to_record(row: dict) -> dict | None:
+    """One Hugging Face row -> the transcript record the cleaner expects (None if empty)."""
     text = render_transcript(row)
     if not text:
         return None
@@ -82,10 +86,11 @@ def download_transcripts(
     limit: int | None = None,
     output_file: Path | None = None,
 ) -> Path:
+    """Download the calls from year_min to year_max, drop duplicates, save as one JSON file."""
     from datasets import load_dataset  # heavy import, only needed here
 
     output_file = output_file or RAW_DATA_DIR / "transcripts" / "transcripts_full.json"
-    print(f"Loading '{TRANSCRIPT_DATASET}' from Hugging Face…")
+    log.info("Loading '%s' from Hugging Face", TRANSCRIPT_DATASET)
     ds = load_dataset(TRANSCRIPT_DATASET, split="train")
     ds = ds.filter(lambda r: year_min <= int(r["year"]) <= year_max)
     if limit:
@@ -107,6 +112,6 @@ def download_transcripts(
         json.dump(records, f, ensure_ascii=False)
 
     by_year = Counter(r["fiscal_year"] for r in records)
-    print(f"Saved {len(records):,} transcripts -> {output_file}")
-    print("By fiscal year:", dict(sorted(by_year.items())))
+    log.info("Saved %s transcripts to %s", f"{len(records):,}", output_file)
+    log.info("By fiscal year: %s", dict(sorted(by_year.items())))
     return output_file

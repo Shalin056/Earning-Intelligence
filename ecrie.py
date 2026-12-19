@@ -12,11 +12,23 @@ ECRIE command-line entry point.
 from __future__ import annotations
 
 import argparse
+import logging
 import subprocess
 import sys
 
-import config  # noqa: F401  (sets UTF-8 console on Windows)
+from config import LOG_FORMAT, LOG_LEVEL, LOGS_DIR  # importing config also sets a UTF-8 console
 from src.pipeline.stages import GROUPS, STAGES, run_many, run_stage
+
+
+def setup_logging() -> None:
+    """Log to the console and to logs/pipeline.log."""
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=LOG_LEVEL, format=LOG_FORMAT, handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler(LOGS_DIR / "pipeline.log", encoding="utf-8"),
+    ])
+    for noisy in ("httpx", "urllib3", "yfinance", "filelock", "matplotlib"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 def _list() -> None:
@@ -37,6 +49,7 @@ def main(argv=None) -> int:
     parser.add_argument("--limit", type=int, default=None,
                         help="download-transcripts only: cap the number of calls")
     args = parser.parse_args(argv)
+    setup_logging()
 
     if args.targets == ["list"]:
         _list()

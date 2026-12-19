@@ -76,3 +76,15 @@ def test_feature_builder_learns_clipping_from_training_rows_only():
     x = fb.transform(test)[:, 0]
     assert x[0] == 99.0 and x[1] == 1.0   # clipped to the training 1st / 99th percentile
     assert x[2] == 50.0                   # missing -> training median
+
+
+def test_revenue_falls_back_to_operating_revenue():
+    import pandas as pd
+
+    from src.data_collection.financial_statements import INCOME_ITEMS, pick_items
+
+    income = pd.DataFrame({"Ticker": ["A", "A"], "Date": ["2025-03-31", "2025-06-30"],
+                           "Total Revenue": [100.0, None], "Operating Revenue": [99.0, 120.0]})
+    picked = pick_items(income, INCOME_ITEMS)
+    assert picked["Total_Revenue"].tolist() == [100.0, 120.0]   # reported value first, then fallback
+    assert picked["Net_Income"].isna().all()                    # not reported -> empty

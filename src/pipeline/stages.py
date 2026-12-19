@@ -20,24 +20,21 @@ def _ok(result) -> bool:
 
 # ── 1. Data collection ─────────────────────────────────────────────────
 def collect_market() -> bool:
-    from src.data_collection.market_data import MarketDataCollector
-    from src.data_collection.sp500_tickers import SP500TickerCollector
+    from src.data_collection import market_data, sp500_tickers
 
-    tickers_df = SP500TickerCollector().run()
-    if tickers_df is None:
-        return False
-    stock, _ = MarketDataCollector(tickers_df["Ticker"].tolist()).run()
-    return stock is not None
+    tickers = sp500_tickers.run()
+    market_data.run(tickers["Ticker"].tolist())
+    return True
 
 
 def collect_financials() -> bool:
     import pandas as pd
 
-    from src.data_collection.financial_statements import FinancialStatementsCollector
+    from src.data_collection import financial_statements
 
     tickers = pd.read_csv(RAW_DATA_DIR / "market" / "sp500_tickers.csv")["Ticker"].tolist()
-    income, *_ = FinancialStatementsCollector(tickers).run()
-    return income is not None
+    financial_statements.run(tickers)
+    return True
 
 
 def download_transcripts(limit: int | None = None) -> bool:

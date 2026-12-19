@@ -63,6 +63,6 @@ MAX_RETRIES = 2
 
 # ── Logging ────────────────────────────────────────────────────────────
 LOG_LEVEL = "INFO"
-LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 PROJECT_TITLE = "Earnings Call and Risk Intelligence Engine"
