@@ -122,3 +122,22 @@ def test_finbert_probs_are_reordered_by_label_name():
     probs, emb = finbert_forward(FakeModel(), fake_tokenizer, ["good quarter"], "cpu")
     assert np.allclose(probs[0], [0.1, 0.2, 0.7])  # negative, neutral, positive
     assert emb.shape == (1, 768)
+
+
+def test_call_without_qa_section_is_still_scored(toy_df, tmp_path, featurizer):
+    path = tmp_path / "bundle.joblib"
+    train_final_model("full_pca_logreg", df=toy_df, save_path=path, evaluation_dir=None)
+    predictor = EarningsCallPredictor(path, featurizer=featurizer)
+    prepared_only = SAMPLE_TRANSCRIPT.split("Question-and-Answer Session")[0]
+    pred = predictor.predict_text(prepared_only, "AAA")
+    assert 0 < pred.probability < 1
+    assert pred.diagnostics["finbert_analyst"] is None   # no analyst speech to read
+
+
+def test_emoji_and_curly_quotes_do_not_break_scoring(toy_df, tmp_path, featurizer):
+    path = tmp_path / "bundle.joblib"
+    train_final_model("full_pca_logreg", df=toy_df, save_path=path, evaluation_dir=None)
+    predictor = EarningsCallPredictor(path, featurizer=featurizer)
+    fancy = SAMPLE_TRANSCRIPT.replace("Thank you.", "Thank you 🚀. “Great” quarter’s results.")
+    pred = predictor.predict_text(fancy, "AAA")
+    assert 0 < pred.probability < 1

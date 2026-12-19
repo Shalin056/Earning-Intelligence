@@ -49,3 +49,59 @@ def test_analyze_with_an_empty_box_explains_what_to_do():
     app.main.button[0].click().run()
     assert not app.exception
     assert any("paste or upload a transcript first" in box.value for box in app.warning)
+
+
+def test_missing_model_file_shows_a_message_not_a_crash(monkeypatch, tmp_path):
+    import config
+    import streamlit as st
+
+    monkeypatch.setattr(config, "MODEL_BUNDLE_PATH", tmp_path / "no_model.joblib")
+    st.cache_resource.clear()                         # forget the model loaded by other tests
+    app = open_app()
+    st.cache_resource.clear()
+    assert not app.exception
+    assert any("No trained model found" in box.value for box in app.error)
+
+
+def test_finbert_download_failure_shows_a_friendly_error(monkeypatch):
+    import streamlit as st
+
+    from src.inference import predictor
+
+    def offline(*args, **kwargs):
+        raise OSError("no internet")
+
+    monkeypatch.setattr(predictor.FinBERTEncoder, "__init__", offline)
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    app = open_app()
+    app.main.button[0].click().run()                  # Analyze the default sample call
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    assert not app.exception
+    assert any("try again in a minute" in box.value for box in app.error)
+
+
+def test_switching_sample_hides_the_old_result(monkeypatch):
+    import numpy as np
+    import streamlit as st
+
+    from src.inference import predictor
+
+    def fake_finbert(self, management_text, analyst_text):   # no 440 MB download in tests
+        return np.array([0.2, 0.5, 0.3]), None, np.zeros(768, np.float32)
+
+    monkeypatch.setattr(predictor.FinBERTEncoder, "__init__", lambda self, *args, **kwargs: None)
+    monkeypatch.setattr(predictor.FinBERTEncoder, "__call__", fake_finbert)
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    app = open_app()
+    app.main.button[0].click().run()
+    assert any("Verdict" in box.value for box in app.info)        # result for sample 1
+
+    samples = app.main.selectbox[0]
+    samples.set_value(samples.options[1]).run()
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    assert not app.exception
+    assert not any("Verdict" in box.value for box in app.info)    # sample 1's result is gone

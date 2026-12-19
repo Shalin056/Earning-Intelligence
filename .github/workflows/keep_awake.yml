@@ -1,0 +1,29 @@
+# Visits the live demo every 6 hours so a recruiter never lands on the
+# "this app is asleep" screen (free apps sleep after 12 hours without visitors).
+# Free for public repositories. Note: GitHub pauses scheduled workflows after
+# 60 days without commits; re-enable it from the Actions tab if that happens.
+name: Keep demo awake
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"    # every 6 hours (minute 17 avoids the busy top of the hour)
+  workflow_dispatch:           # "Run workflow" button for a manual check
+
+jobs:
+  visit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install a headless browser
+        run: |
+          pip install playwright==1.66.1
+          python -m playwright install --with-deps chromium
+
+      - name: Open the app (and wake it if it is asleep)
+        run: python scripts/keep_awake.py

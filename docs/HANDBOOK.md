@@ -200,7 +200,8 @@ flowchart LR
         P["ecrie.py pipeline"] --> B[("model bundle<br/>+ results files")]
     end
     B -- "committed to git" --> G["GitHub repo"]
-    G -- "every push" --> CI["GitHub Actions<br/>60+ tests"]
+    G -- "every push" --> CI["GitHub Actions<br/>82 tests"]
+    KA["GitHub Actions<br/>keep-awake, every 6 h"] -- "visits" --> SC
     G -- "auto-redeploy" --> SC["Streamlit Community Cloud"]
     HF["Hugging Face Hub"] -- "FinBERT weights,<br/>downloaded once" --> SC
     U["Visitor"] --> SC
@@ -217,10 +218,12 @@ flowchart LR
 | **Pinned dependencies + CPU-only PyTorch.** | The saved model loads with exactly the library versions it was trained with; CPU PyTorch is about 2 GB smaller than the default GPU build. |
 | **CI on every push** (GitHub Actions). | Tests run automatically, including a check that every app page renders. |
 | **Free hosting.** GitHub (public repo), GitHub Actions (free for public repos), Streamlit Community Cloud (free), Hugging Face Hub (free model download). | Total cost: $0. |
+| **Kept awake on a schedule** ([`keep_awake.yml`](../.github/workflows/keep_awake.yml)). A free GitHub Action opens the app every 6 hours in a headless browser and clicks "wake up" if needed. | Recruiters land on a working app instead of a one-minute wake-up screen, at no cost. |
 | **Configuration in one place** ([`config.py`](../config.py)); data location can be overridden with `ECRIE_DATA_DIR`. | Paths and thresholds aren't scattered through the code. |
 
-**Known limits of the free hosting:** the app sleeps after 12 hours without visitors. The
-next visitor sees a "wake up" button and waits about a minute. Memory is capped at
+**Known limits of the free hosting:** the app sleeps after 12 hours without visitors, which
+the keep-awake job prevents. GitHub pauses scheduled jobs after 60 days without commits; if
+that happens, re-enable it from the repository's Actions tab. Memory is capped at
 about 2.7 GB; the app uses about 0.9 GB.
 
 ---
@@ -243,7 +246,7 @@ about 2.7 GB; the app uses about 0.9 GB.
 | Windows line endings, odd spacing, emoji, curly quotes | Normalised; the score is identical to the clean version. |
 | No speaker line breaks (one big paragraph) | A keyword fallback splits management and analysts, with a note that the split is approximate. |
 | A transcript with no Q&A section | Analyst tone is left empty and filled with a typical value; still scored. |
-| Unknown ticker, lowercase ticker, extra spaces, or none | Case and spaces are ignored; unknown or none means typical financial values are used, and the app says "Financials used: none". |
+| Unknown ticker, lowercase ticker, extra spaces, or none | Case and spaces are ignored; unknown or none means typical financial values are used, and the app shows "Financials as of: none". |
 | Uploaded file in UTF-8, UTF-16 (Windows "Unicode") or an old Windows encoding | Detected and read correctly; files over 5 MB are refused by Streamlit. |
 | Backtest filtered to one or two companies (fewer than 20 calls) | The charts are replaced by a note and the calls are still listed, instead of drawing a meaningless curve. |
 | Switching sample after a result | The old result is hidden; results only show for the input that produced them. |

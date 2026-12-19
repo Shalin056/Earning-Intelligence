@@ -5,7 +5,7 @@
 
 **▶ Try it: [earning-intelligence.streamlit.app](https://earning-intelligence.streamlit.app)**
 Pick a sample earnings call, click **Analyze**, and see how the model reads it.
-(Free hosting: if the app has been idle, click "wake up" and give it about a minute.)
+(Free hosting: a scheduled job keeps it awake, but if you ever see a "wake up" button, click it and give it about a minute.)
 
 📘 New here? The **[Handbook](docs/HANDBOOK.md)** explains every stage in plain English, with flowcharts.
 
@@ -162,7 +162,7 @@ python ecrie.py preprocess    # clean, segment speakers, normalise financials, a
 python ecrie.py features      # FinBERT, Loughran-McDonald, integrate, build target
 python ecrie.py evaluate      # walk-forward CV report -> results/evaluation/
 python ecrie.py agent         # quality gates -> model selection -> models/ecrie_model.joblib
-python -m pytest              # 60 tests; real-data checks skip if data/ is absent
+python -m pytest              # 82 tests; real-data checks skip if data/ is absent
 ```
 
 Data lives in `data/` (git-ignored; point `ECRIE_DATA_DIR` elsewhere if you like).
@@ -177,8 +177,11 @@ and are never committed, except the 8 demo calls in [`samples/`](samples/) (MIT 
 - **Deployment:** Streamlit Community Cloud redeploys automatically from `main`. The app needs
   only the model bundle and the code; FinBERT weights come from the Hugging Face Hub on first
   use. Everything runs on free tiers.
-- **Input validation:** empty, too-short, non-English, HTML and oversized input get a clear
-  message instead of a score ([`src/inference/input_check.py`](src/inference/input_check.py)).
+- **Always awake:** free apps sleep after 12 hours without visitors, so a scheduled GitHub Action
+  opens the app every 6 hours and wakes it if needed
+  ([`.github/workflows/keep_awake.yml`](.github/workflows/keep_awake.yml), [`scripts/keep_awake.py`](scripts/keep_awake.py)).
+- **Input validation:** empty, too-short, repetitive, non-English, HTML, JSON and oversized
+  input get a clear message (or are cleaned) instead of a misleading score ([`src/inference/input_check.py`](src/inference/input_check.py)).
   The limits come from the 6,869 real transcripts, so no real call is rejected.
 - **Edge cases:** listed with how each is handled in the
   [Handbook](docs/HANDBOOK.md#5-edge-cases-and-how-theyre-handled), all covered by tests.
@@ -192,6 +195,8 @@ config.py                   paths, thresholds, model settings
 requirements.txt            pinned app runtime (what Streamlit Cloud installs)
 requirements-dev.txt        + pipeline and test dependencies
 .github/workflows/ci.yml    GitHub Actions: tests on every push
+.github/workflows/keep_awake.yml  GitHub Actions: keeps the free demo awake (every 6 hours)
+scripts/keep_awake.py       opens the demo in a headless browser, wakes it if asleep
 .streamlit/config.toml      upload limit, theme
 docs/HANDBOOK.md            plain-English guide, flowcharts, system design, edge cases
 samples/                    8 real transcripts for the live demo
@@ -205,6 +210,7 @@ src/models/train_final.py   final fit + calibration -> self-contained model bund
 src/evaluation/             walk-forward CV, bootstrap CIs, DeLong test, report
 src/inference/predictor.py  transcript text -> same features as training -> score + explanation
 src/inference/input_check.py rejects input the model can't score, with a clear reason
+src/inference/feature_names.py plain-English names for the dashboard's charts
 src/agentic/orchestrator.py LangGraph state machine
 tests/                      pipeline, statistics, agent routing, inference, edge cases, app pages
 ```
