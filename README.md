@@ -1,5 +1,14 @@
 # ECRIE: Earnings Call & Risk Intelligence Engine
 
+[![CI](https://github.com/Shalin056/Earning-Intelligence/actions/workflows/ci.yml/badge.svg)](https://github.com/Shalin056/Earning-Intelligence/actions/workflows/ci.yml)
+[![Live demo](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://earning-intelligence.streamlit.app)
+
+**▶ Try it: [earning-intelligence.streamlit.app](https://earning-intelligence.streamlit.app)**
+Pick a sample earnings call, click **Analyze**, and see how the model reads it.
+(Free hosting: if the app has been idle, click "wake up" and give it about a minute.)
+
+📘 New here? The **[Handbook](docs/HANDBOOK.md)** explains every stage in plain English, with flowcharts.
+
 **Question:** does *how* management talks on an earnings call predict the stock's
 next-3-day return relative to the S&P 500, beyond what the reported financials already say?
 
@@ -130,33 +139,55 @@ The decisions are deterministic rules, not LLM calls, so every run is reproducib
 ## Quick start
 
 ```bash
-pip install -r requirements.txt
-python ecrie.py list          # all stages
-python ecrie.py app           # dashboard (works with just the committed model bundle)
+pip install -r requirements.txt       # app only (pinned, CPU PyTorch)
+python ecrie.py app                   # dashboard; needs only the committed model bundle
 ```
 
-Rebuilding everything from scratch (network access; FinBERT on CPU takes a while):
+Rebuilding everything from scratch (network access; about 2 hours, mostly FinBERT on CPU):
 
 ```bash
+pip install -r requirements-dev.txt   # app + pipeline + tests
+python ecrie.py list          # all stages
 python ecrie.py collect       # tickers + prices + financials (yfinance), transcripts (Hugging Face)
 python ecrie.py preprocess    # clean, segment speakers, normalise financials, align, quality report
 python ecrie.py features      # FinBERT, Loughran-McDonald, integrate, build target
 python ecrie.py evaluate      # walk-forward CV report -> results/evaluation/
 python ecrie.py agent         # quality gates -> model selection -> models/ecrie_model.joblib
-python -m pytest              # 41 tests; real-data checks skip if data/ is absent
+python -m pytest              # 60 tests; real-data checks skip if data/ is absent
 ```
 
 Data lives in `data/` (git-ignored; point `ECRIE_DATA_DIR` elsewhere if you like).
 Transcripts come from the public Hugging Face dataset
 [`Bose345/sp500_earnings_transcripts`](https://huggingface.co/datasets/Bose345/sp500_earnings_transcripts)
-and are never committed.
+and are never committed, except the 8 demo calls in [`samples/`](samples/) (MIT licence).
+
+## Engineering
+
+- **CI:** GitHub Actions runs the full test suite on every push and pull request,
+  including a check that every dashboard page renders ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+- **Deployment:** Streamlit Community Cloud redeploys automatically from `main`. The app needs
+  only the model bundle and the code; FinBERT weights come from the Hugging Face Hub on first
+  use. Everything runs on free tiers.
+- **Input validation:** empty, too-short, non-English, HTML and oversized input get a clear
+  message instead of a score ([`src/inference/input_check.py`](src/inference/input_check.py)).
+  The limits come from the 6,869 real transcripts, so no real call is rejected.
+- **Edge cases:** listed with how each is handled in the
+  [Handbook](docs/HANDBOOK.md#5-edge-cases-and-how-theyre-handled), all covered by tests.
 
 ## Repository layout
 
 ```
 ecrie.py                    single CLI (replaces 37 run_phase*/verify_* scripts)
-app.py                      Streamlit dashboard: real inference, backtest explorer, agent view
+app.py                      Streamlit dashboard: try it, results, backtest, how it works
 config.py                   paths, thresholds, model settings
+requirements.txt            pinned app runtime (what Streamlit Cloud installs)
+requirements-dev.txt        + pipeline and test dependencies
+.github/workflows/ci.yml    GitHub Actions: tests on every push
+.streamlit/config.toml      upload limit, theme
+docs/HANDBOOK.md            plain-English guide, flowcharts, system design, edge cases
+samples/                    8 real transcripts for the live demo
+models/ecrie_model.joblib   trained model bundle
+results/                    evaluation report and the agent's latest run
 src/data_collection/        tickers, prices, financial statements, transcript download
 src/preprocessing/          cleaning, speaker segmentation, normalisation, temporal alignment
 src/features/               FinBERT, Loughran-McDonald/text stats, integration, target
@@ -164,10 +195,11 @@ src/models/pipeline.py      feature groups, leakage guard, model configs, select
 src/models/train_final.py   final fit + calibration -> self-contained model bundle
 src/evaluation/             walk-forward CV, bootstrap CIs, DeLong test, report
 src/inference/predictor.py  transcript text -> same features as training -> score + explanation
+src/inference/input_check.py rejects input the model can't score, with a clear reason
 src/agentic/orchestrator.py LangGraph state machine
 src/agentic/*_agent.py, agentic_optimizer.py, src/models/{baseline,xgboost}_models.py, model_validator.py
                             original course-project experiments, runnable as `legacy-*` stages
-tests/                      pipeline, evaluation/statistics, agent routing, inference, data integrity
+tests/                      pipeline, statistics, agent routing, inference, edge cases, app pages
 ```
 
 ## Limitations
