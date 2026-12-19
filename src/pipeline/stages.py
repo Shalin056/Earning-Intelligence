@@ -45,33 +45,38 @@ def download_transcripts(limit: int | None = None) -> bool:
 
 # ── 2. Preprocessing ───────────────────────────────────────────────────
 def clean_transcripts() -> bool:
-    from src.preprocessing.transcript_cleaner import TranscriptCleaner
+    from src.preprocessing import transcript_cleaner
 
-    return _ok(TranscriptCleaner().run(real_only=True))
+    transcript_cleaner.run()
+    return True
 
 
 def segment_speakers() -> bool:
-    from src.preprocessing.speaker_segmenter import SpeakerSegmenter
+    from src.preprocessing import speaker_segmenter
 
-    return _ok(SpeakerSegmenter().run())
+    speaker_segmenter.run()
+    return True
 
 
 def normalize_financials() -> bool:
-    from src.preprocessing.financial_normalizer import FinancialNormalizer
+    from src.preprocessing import financial_normalizer
 
-    return _ok(FinancialNormalizer().run())
+    financial_normalizer.run()
+    return True
 
 
 def align_temporal() -> bool:
-    from src.preprocessing.temporal_aligner import TemporalAligner
+    from src.preprocessing import temporal_aligner
 
-    return _ok(TemporalAligner().run())
+    temporal_aligner.run()
+    return True
 
 
 def quality_report() -> bool:
-    from src.preprocessing.quality_reporter import DataQualityReporter
+    from src.preprocessing import quality_reporter
 
-    return _ok(DataQualityReporter().run())
+    quality_reporter.run()
+    return True
 
 
 # ── 3. Features + target ───────────────────────────────────────────────

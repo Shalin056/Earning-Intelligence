@@ -57,11 +57,7 @@ class TranscriptFeaturizer:
 
     def __init__(self, encoder: Callable[[str, str], tuple] | None = None):
         from src.features.nlp_features import NLPFeatureExtractor
-        from src.preprocessing.speaker_segmenter import SpeakerSegmenter
-        from src.preprocessing.transcript_cleaner import TranscriptCleaner
 
-        self.cleaner = TranscriptCleaner()
-        self.segmenter = SpeakerSegmenter()
         self.nlp = NLPFeatureExtractor()
         self._encoder = encoder
 
@@ -73,13 +69,15 @@ class TranscriptFeaturizer:
 
     def __call__(self, text: str, ticker: str = "UNKNOWN") -> tuple[dict, dict]:
         from src.data_collection.transcript_download import split_prepared_qa
+        from src.preprocessing.speaker_segmenter import segment_transcript
+        from src.preprocessing.transcript_cleaner import clean_transcript
 
         prepared, qa = split_prepared_qa(text)
         raw = {"ticker": ticker, "full_text": text, "prepared_remarks": prepared, "qa_section": qa}
-        cleaned = self.cleaner.clean_transcript(raw)
-        if not cleaned or not cleaned.get("full_text_cleaned"):
+        cleaned = clean_transcript(raw)
+        if not cleaned["full_text_cleaned"]:
             raise ValueError("Transcript is empty after cleaning.")
-        segmented = self.segmenter.segment_transcript(cleaned)
+        segmented = segment_transcript(cleaned)
         if segmented is None:
             raise ValueError("Could not segment transcript into speakers.")
         from src.features.finbert_extractor import finbert_feature_dict
@@ -93,7 +91,7 @@ class TranscriptFeaturizer:
         if len(emb) != EMBEDDING_DIM:
             raise ValueError(f"Encoder returned {len(emb)} dims, expected {EMBEDDING_DIM}.")
         features = {k: v for k, v in nlp.items() if k not in ("ticker", "quarter", "date")}
-        # Same keys as the aligned training data (from SpeakerSegmenter)
+        # Same keys as the aligned training data (from speaker_segmenter)
         features.update({
             "total_management_words": segmented.get("management_word_count", 0),
             "total_analyst_words": segmented.get("analyst_word_count", 0),

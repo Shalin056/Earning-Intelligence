@@ -1,9 +1,7 @@
 """Regression tests for the speaker-segmentation bug (Q&A split at the operator's intro)."""
 
-import pytest
-
-from src.preprocessing.speaker_segmenter import SpeakerSegmenter
-from src.preprocessing.transcript_cleaner import TranscriptCleaner
+from src.preprocessing.speaker_segmenter import segment_transcript
+from src.preprocessing.transcript_cleaner import clean_transcript, normalize_text
 
 INTRO_ANNOUNCES_QA = """Toy Corp (TOY) Q2 2024 Earnings Conference Call
 
@@ -51,24 +49,19 @@ We had excess cash and saw good value in our shares.
 """
 
 
-@pytest.fixture(scope="module")
-def seg():
-    return SpeakerSegmenter()
-
-
-def _segment(seg, text):
-    cleaned = TranscriptCleaner().clean_transcript(
+def _segment(text):
+    cleaned = clean_transcript(
         {"ticker": "TOY", "full_text": text, "prepared_remarks": text, "qa_section": ""})
-    return seg.segment_transcript(cleaned)
+    return segment_transcript(cleaned)
 
 
 def test_cleaner_keeps_line_structure():
-    cleaned, _ = TranscriptCleaner().normalize_text("Jane Doe\n\n\n  Revenue   grew.\t Margins rose.")
+    cleaned, _ = normalize_text("Jane Doe\n\n\n  Revenue   grew.\t Margins rose.")
     assert cleaned == "Jane Doe\n\nRevenue grew. Margins rose."
 
 
-def test_intro_announcement_does_not_start_qa(seg):
-    out = _segment(seg, INTRO_ANNOUNCES_QA)
+def test_intro_announcement_does_not_start_qa():
+    out = _segment(INTRO_ANNOUNCES_QA)
     assert out["segmentation_method"] == "turns"
     mgmt, analyst = out["management_text"], out["analyst_text"]
     # prepared remarks AND management's Q&A answers are management text
@@ -81,7 +74,7 @@ def test_intro_announcement_does_not_start_qa(seg):
     assert "listen-only" not in mgmt + analyst and "next question" not in mgmt + analyst
 
 
-def test_ir_led_qa_without_operator_handover(seg):
+def test_ir_led_qa_without_operator_handover():
     text = """Operator
 
 Welcome. I will now turn the call over to Kim Park, head of investor relations.
@@ -114,15 +107,15 @@ Sam Wu
 
 Costs should grow slower than revenue.
 """
-    out = _segment(seg, text)
+    out = _segment(text)
     assert "sustainable?" in out["analyst_text"] and "costs next year" in out["analyst_text"]
     assert "given the backlog" in out["management_text"]
     assert "record level" in out["management_text"]
 
 
-def test_unstructured_text_falls_back_without_using_the_intro(seg):
+def test_unstructured_text_falls_back_without_using_the_intro():
     flat = " ".join(INTRO_ANNOUNCES_QA.split())  # all line structure lost
-    out = _segment(seg, flat)
+    out = _segment(flat)
     assert out["segmentation_method"] == "keywords"
     assert "raising guidance" in out["management_text"]
     assert "How sustainable is the margin expansion?" in out["analyst_text"]

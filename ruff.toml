@@ -1,0 +1,22 @@
+# Lint rules for the whole repository (run: ruff check .). CI fails on any finding.
+line-length = 100
+target-version = "py312"
+
+[lint]
+select = [
+    "E", "W",   # pycodestyle: basic style
+    "F",        # pyflakes: unused names, undefined names
+    "I",        # import order
+    "B",        # bugbear: likely bugs
+    "UP",       # modern Python syntax
+    "BLE",      # no catch-all `except Exception` without a reason
+    "SIM",      # simpler equivalents
+    "C4",       # cleaner comprehensions
+    "RUF",      # ruff's own checks
+]
+ignore = [
+    "RUF001", "RUF002", "RUF003",   # the docs and UI use typographic characters (–, ’, ×) on purpose
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["E501"]   # test fixtures hold transcript text, one speech per line

@@ -9,7 +9,6 @@ datasets==4.8.5
 # Pipeline orchestration and report plots
 langgraph==1.1.2
 matplotlib==3.10.1
-seaborn==0.13.2
 
 # Tests
 pytest==9.0.2
