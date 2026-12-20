@@ -138,9 +138,14 @@ class EarningsCallPredictor:
 
     @property
     def featurizer(self) -> TranscriptFeaturizer:
+        """Turns text into features. Created on first use, because loading FinBERT is slow."""
         if self._featurizer is None:
             self._featurizer = TranscriptFeaturizer()
         return self._featurizer
+
+    @featurizer.setter
+    def featurizer(self, featurizer: TranscriptFeaturizer) -> None:
+        self._featurizer = featurizer      # e.g. one shared, already-loaded copy in the app
 
     @property
     def known_tickers(self) -> list[str]:

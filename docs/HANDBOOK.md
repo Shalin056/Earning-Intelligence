@@ -112,7 +112,7 @@ Code: [`src/data_collection/`](../src/data_collection/)
 | `segment` | Works out **who is speaking**. Everything managers say (prepared remarks *and* their answers) becomes *management text*; the analysts' questions become *analyst text*. The Q&A starts where the operator hands over to the first analyst. |
 | `normalize` | Computes ratios such as profit margin, debt-to-equity and return on assets from the raw dollar amounts, and carries each company's last known value forward to fill gaps. It does **not** clip or scale anything: those steps learn from the data, so they happen later, inside the model, on each training period only. |
 | `align` | Matches every call to the **latest financial statement published before the call** and to the stock prices **just before and 3 trading days after** it. Calls that can't be matched are dropped (6,869 → 3,535). |
-| `quality` | Writes a report: missing values, outliers, how many calls survived each step. |
+| `quality` | Writes a report: missing values, a look-ahead check, the spread of returns, and how many calls survived each step. |
 
 **Why align so carefully?** If the model could see a financial report published *after* the
 call, it would be cheating ("look-ahead bias") and the results would be fake.
@@ -126,7 +126,7 @@ A model can't read; it needs numbers. Each call becomes one row of about 860 num
 | Step | What it measures |
 |---|---|
 | `finbert` | **FinBERT** is a language model trained on financial text. For management speech and analyst speech separately it outputs how positive, neutral and negative the tone is. It also outputs 768 numbers that summarise the *meaning* of what management said. Legal disclaimers are removed first so they don't drown out the real content. |
-| `nlp` | Counts words from finance-specific word lists (Loughran–McDonald): positive, negative, uncertain, litigious. Also length, readability, how many numbers are mentioned, and so on. |
+| `nlp` | Counts words from finance word lists modelled on Loughran–McDonald: positive, negative, uncertain, litigious, constraining. Also length, sentence length, vocabulary variety and the number of questions. |
 | `integrate` | Joins text features, FinBERT features and the 34 financial numbers into one table. |
 | `target` | Computes the answer we want to predict: the stock's 3-day return **minus** the S&P 500's 3-day return (the "abnormal return"). Label = 1 if positive (the stock beat the market), else 0. About 49% of calls are 1. |
 
@@ -200,7 +200,7 @@ flowchart LR
         P["ecrie.py pipeline"] --> B[("model bundle<br/>+ results files")]
     end
     B -- "committed to git" --> G["GitHub repo"]
-    G -- "every push" --> CI["GitHub Actions<br/>82 tests"]
+    G -- "every push" --> CI["GitHub Actions<br/>lint + 95 tests"]
     KA["GitHub Actions<br/>keep-awake, every 6 h"] -- "visits" --> SC
     G -- "auto-redeploy" --> SC["Streamlit Community Cloud"]
     HF["Hugging Face Hub"] -- "FinBERT weights,<br/>downloaded once" --> SC
@@ -217,7 +217,8 @@ flowchart LR
 | **Caches tied to file contents.** Every cached model, result file and score is keyed by a fingerprint (MD5) of the file it came from. | Streamlit keeps caches in memory across redeploys; without this, a newly pushed model kept serving the old one's numbers until a reboot. |
 | **Stateless app.** No database and no user accounts; results live in the browser session only. | Nothing to secure or pay for, and any number of visitors can use it. |
 | **Pinned dependencies + CPU-only PyTorch.** | The saved model loads with exactly the library versions it was trained with; CPU PyTorch is about 2 GB smaller than the default GPU build. |
-| **CI on every push** (GitHub Actions). | Tests run automatically, including a check that every app page renders. |
+| **CI on every push** (GitHub Actions). | The code is linted and tested automatically, including a check that every app page renders. |
+| **Errors stop the run, loudly.** Each step raises on bad input; the stage runner logs the full error to the console and `logs/pipeline.log` and exits with an error code. | A half-finished step can't silently feed bad data to the next one. |
 | **Free hosting.** GitHub (public repo), GitHub Actions (free for public repos), Streamlit Community Cloud (free), Hugging Face Hub (free model download). | Total cost: $0. |
 | **Kept awake on a schedule** ([`keep_awake.yml`](../.github/workflows/keep_awake.yml)). A free GitHub Action opens the app every 6 hours in a headless browser and clicks "wake up" if needed. | Recruiters land on a working app instead of a one-minute wake-up screen, at no cost. |
 | **Configuration in one place** ([`config.py`](../config.py)); data location can be overridden with `ECRIE_DATA_DIR`. | Paths and thresholds aren't scattered through the code. |
@@ -265,6 +266,9 @@ about 2.7 GB; the app uses about 0.9 GB.
 | A training window where every call has the same outcome | Clear error instead of a crash inside the model. |
 | Confidence interval with only one outcome class | Clear error (it used to crash with an IndexError). |
 | Dataset missing or too small | The agent rebuilds it, at most twice, then stops and reports. |
+| An aligned call that uses information from after the call | The align step refuses to save and stops with an error. |
+| A pipeline step fails (missing file, download error) | The run stops at that step, logs the full error and exits with an error code. |
+| Saved FinBERT features no longer match the calls | They are recomputed (they are reused only when they cover exactly the same calls). |
 
 All of these have automated tests in [`tests/`](../tests/).
 
@@ -310,4 +314,5 @@ python ecrie.py features     # FinBERT, word lists, target
 python ecrie.py evaluate     # walk-forward report
 python ecrie.py agent        # pick, train and save the model
 python -m pytest             # run the tests
+ruff check .                 # check code style
 ```

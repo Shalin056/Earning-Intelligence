@@ -162,7 +162,8 @@ python ecrie.py preprocess    # clean, segment speakers, normalise financials, a
 python ecrie.py features      # FinBERT, Loughran-McDonald, integrate, build target
 python ecrie.py evaluate      # walk-forward CV report -> results/evaluation/
 python ecrie.py agent         # quality gates -> model selection -> models/ecrie_model.joblib
-python -m pytest              # 82 tests; real-data checks skip if data/ is absent
+python -m pytest              # 95 tests; real-data checks skip if data/ is absent
+ruff check .                  # lint (CI runs both)
 ```
 
 Data lives in `data/` (git-ignored; point `ECRIE_DATA_DIR` elsewhere if you like).
@@ -172,8 +173,12 @@ and are never committed, except the 8 demo calls in [`samples/`](samples/) (MIT 
 
 ## Engineering
 
-- **CI:** GitHub Actions runs the full test suite on every push and pull request,
-  including a check that every dashboard page renders ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+- **CI:** GitHub Actions lints the code (ruff) and runs the full test suite on every push and
+  pull request, including a check that every dashboard page renders ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+- **Code style:** each pipeline step is a module of small, documented functions with a `run()`
+  entry point. Steps raise on bad input; the stage runner ([`src/pipeline/stages.py`](src/pipeline/stages.py))
+  is the one place that catches the error, and everything is logged to the console and
+  `logs/pipeline.log`. Lint rules live in [`ruff.toml`](ruff.toml).
 - **Deployment:** Streamlit Community Cloud redeploys automatically from `main`. The app needs
   only the model bundle and the code; FinBERT weights come from the Hugging Face Hub on first
   use. Everything runs on free tiers.
@@ -194,7 +199,7 @@ app.py                      Streamlit dashboard: try it, results, backtest, how 
 config.py                   paths, thresholds, model settings
 requirements.txt            pinned app runtime (what Streamlit Cloud installs)
 requirements-dev.txt        + pipeline and test dependencies
-.github/workflows/ci.yml    GitHub Actions: tests on every push
+.github/workflows/ci.yml    GitHub Actions: lint + tests on every push
 .github/workflows/keep_awake.yml  GitHub Actions: keeps the free demo awake (every 6 hours)
 scripts/keep_awake.py       opens the demo in a headless browser, wakes it if asleep
 .streamlit/config.toml      upload limit, theme

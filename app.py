@@ -86,7 +86,7 @@ def load_samples() -> dict[str, dict]:
 def score_call(text: str, ticker: str, model_version: str):
     """Score one transcript. Cached, so re-running the same call is instant.
     model_version is part of the cache key, so a new model never reuses old scores."""
-    predictor._featurizer = load_featurizer()
+    predictor.featurizer = load_featurizer()
     return predictor.predict_text(text, ticker)
 
 
