@@ -2,7 +2,7 @@
 LangGraph orchestrator: runs the modelling pipeline as a state machine with
 quality gates, real branching, a bounded retry loop and checkpointing.
 
-    check_data ──ok──► check_features ──► evaluate_candidate ──pass──► train_final ──► report ──► END
+    check_data ─ok─► check_features ─► evaluate_candidate ─pass─► train_final ─► report ─► END
         │   ▲                                   │      ▲  │
         │   └── rebuild_dataset ◄──rebuild──┘    retry│  │ exhausted (keep best, mark degraded)
         │                                       ▼      │  └──────────────────► train_final
@@ -34,6 +34,7 @@ reproducible and auditable.
 from __future__ import annotations
 
 import json
+import logging
 import operator
 import uuid
 from datetime import datetime
@@ -45,10 +46,17 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 
 from config import (
-    BASELINE_ROC_AUC_THRESHOLD, FINAL_DATA_DIR, MAX_RETRIES, MIN_DATASET_ROWS,
-    MIN_EMBEDDING_DIMS, RAW_DATA_DIR, RESULTS_DIR,
+    BASELINE_ROC_AUC_THRESHOLD,
+    FINAL_DATA_DIR,
+    MAX_RETRIES,
+    MIN_DATASET_ROWS,
+    MIN_EMBEDDING_DIMS,
+    RAW_DATA_DIR,
+    RESULTS_DIR,
 )
 from src.models.pipeline import CANDIDATE_LADDER, CONFIGS, LEAK_COLUMNS, passes_gate
+
+log = logging.getLogger(__name__)
 
 RUNS_DIR = RESULTS_DIR / "orchestration"
 
@@ -85,7 +93,8 @@ class Orchestrator:
         self._train = trainer or self._default_train
         self._rebuild = rebuilder or self._default_rebuild
         self.dataset_path = dataset_path or FINAL_DATA_DIR / "final_dataset.csv"
-        self.raw_transcripts = raw_transcripts or RAW_DATA_DIR / "transcripts" / "transcripts_full.json"
+        self.raw_transcripts = (raw_transcripts
+                                or RAW_DATA_DIR / "transcripts" / "transcripts_full.json")
         self._df = None
         self._folds = None
 
@@ -96,7 +105,8 @@ class Orchestrator:
         if self._folds is None:
             self._folds = wf.walk_forward_folds(df)
         r = wf.evaluate_config(df, wf.dataset_groups(df), CONFIGS[config_name], self._folds)
-        return r["pooled"] | {"mean_fold_auc": r["mean_fold_auc"], "std_fold_auc": r["std_fold_auc"]}
+        spread = {"mean_fold_auc": r["mean_fold_auc"], "std_fold_auc": r["std_fold_auc"]}
+        return r["pooled"] | spread
 
     @staticmethod
     def _default_train(config_name, df):
@@ -133,11 +143,13 @@ class Orchestrator:
         from src.evaluation.walk_forward import dataset_groups
 
         groups = dataset_groups(df)
-        leaked = sorted(set(sum(groups.values(), [])) & LEAK_COLUMNS)
+        used = {column for columns in groups.values() for column in columns}
+        leaked = sorted(used & LEAK_COLUMNS)
         if leaked:
             fixable = False
             problems.append(f"leakage columns among features: {leaked}")
-        summary = {"ok": not problems, "fixable": fixable, "rows": int(len(df)), "tickers": int(df["ticker"].nunique()),
+        summary = {"ok": not problems, "fixable": fixable, "rows": len(df),
+                   "tickers": int(df["ticker"].nunique()),
                    "date_min": str(df["transcript_date"].min().date()),
                    "date_max": str(df["transcript_date"].max().date()),
                    "reason": "; ".join(problems) or None}
@@ -148,7 +160,8 @@ class Orchestrator:
         summary = state["data_summary"]
         if summary["ok"]:
             return "ok"
-        can_rebuild = self.raw_transcripts.exists() and state.get("rebuild_attempts", 0) < MAX_RETRIES
+        attempts_left = state.get("rebuild_attempts", 0) < MAX_RETRIES
+        can_rebuild = self.raw_transcripts.exists() and attempts_left
         return "rebuild" if (can_rebuild and summary["fixable"]) else "fail"
 
     def rebuild_dataset(self, state: PipelineState) -> dict:
@@ -171,7 +184,8 @@ class Orchestrator:
             emb = df[emb_cols].to_numpy(float)
             zero_rows = float(np.mean(np.all(np.nan_to_num(emb) == 0, axis=1)))
             if zero_rows > 0.05:
-                reasons.append(f"{zero_rows:.1%} of calls have all-zero embeddings (FinBERT failures)")
+                reasons.append(
+                    f"{zero_rows:.1%} of calls have all-zero embeddings (FinBERT failures)")
             if np.nanstd(emb, axis=0).max() == 0:
                 reasons.append("embeddings have zero variance")
         use_emb = not reasons
@@ -239,7 +253,8 @@ class Orchestrator:
             g.add_node(name, getattr(self, name))
         g.set_entry_point("check_data")
         g.add_conditional_edges("check_data", self.route_after_data,
-                                {"ok": "check_features", "rebuild": "rebuild_dataset", "fail": "report"})
+                                {"ok": "check_features", "rebuild": "rebuild_dataset",
+                                 "fail": "report"})
         g.add_edge("rebuild_dataset", "check_data")
         g.add_edge("check_features", "evaluate_candidate")
         g.add_conditional_edges("evaluate_candidate", self.route_after_eval,
@@ -269,21 +284,21 @@ def run_orchestrator(orchestrator: Orchestrator | None = None, save: bool = True
                 raise
             resumes += 1
             done = [s.next[0] for s in reversed(list(graph.get_state_history(config))) if s.next]
-            print(f"  ! node failed ({exc!r}); resuming from checkpoint after: {done[-2:]}")
+            log.warning("Node failed (%r); resuming from the checkpoint after %s", exc, done[-2:])
             payload = None  # None = continue this thread from its last checkpoint
 
     # Checkpoint history = the exact path the graph took, step by step.
     history = list(graph.get_state_history(config))
     path = [s.next[0] for s in reversed(history) if s.next and s.next[0] != "__start__"]
-    out = {k: v for k, v in final.items()}
+    out = dict(final)
     out["node_path"] = path
     out["checkpoints"] = len(history)
     out["resumes"] = resumes
 
     for e in out["log"]:
-        print(f"  [{e['node']:18s}] {e['decision']}")
-    print(f"\nStatus: {out['status']}  |  selected: {out.get('selected_config')}  |  "
-          f"path: {' -> '.join(path)}")
+        log.info("[%-18s] %s", e["node"], e["decision"])
+    log.info("Status: %s | selected: %s | path: %s", out["status"], out.get("selected_config"),
+             " -> ".join(path))
 
     if save:
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -294,7 +309,8 @@ def run_orchestrator(orchestrator: Orchestrator | None = None, save: bool = True
 
 def _render(run: dict) -> str:
     lines = [f"# LangGraph run `{run['run_id']}`", "",
-             f"**Status:** {run['status']}  ", f"**Selected model:** `{run.get('selected_config')}`  ",
+             f"**Status:** {run['status']}  ",
+             f"**Selected model:** `{run.get('selected_config')}`  ",
              f"**Path:** {' → '.join(run['node_path'])}  ",
              f"**Checkpoints recorded:** {run['checkpoints']}", "",
              "| Node | Decision | Details |", "|---|---|---|"]

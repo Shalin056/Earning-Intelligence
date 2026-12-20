@@ -1,145 +1,138 @@
 """
-Every pipeline stage behind one registry, so `python ecrie.py <stage>` replaces
-the 37 separate run_phase*/verify_* scripts the project used to have.
+Every pipeline stage in one table, so `python ecrie.py <stage>` can run any of them.
 
-Imports are kept inside each function: heavy libraries (torch, yfinance,
-datasets) are only loaded by the stage that needs them.
+Each stage function does its work and raises if something goes wrong;
+`run_stage` is the single place that catches the error, logs it and reports
+failure. Imports sit inside each function so heavy libraries (torch,
+yfinance, datasets) load only for the stage that needs them.
 """
 
 from __future__ import annotations
 
-from collections import OrderedDict
+import logging
 
 from config import RAW_DATA_DIR
 
+log = logging.getLogger(__name__)
+
 
 # ── 1. Data collection ─────────────────────────────────────────────────
-def collect_market() -> bool:
+def collect_market() -> None:
     from src.data_collection import market_data, sp500_tickers
 
     tickers = sp500_tickers.run()
     market_data.run(tickers["Ticker"].tolist())
-    return True
 
 
-def collect_financials() -> bool:
+def collect_financials() -> None:
     import pandas as pd
 
     from src.data_collection import financial_statements
 
     tickers = pd.read_csv(RAW_DATA_DIR / "market" / "sp500_tickers.csv")["Ticker"].tolist()
     financial_statements.run(tickers)
-    return True
 
 
-def download_transcripts(limit: int | None = None) -> bool:
-    from src.data_collection.transcript_download import download_transcripts as dl
+def download_transcripts(limit: int | None = None) -> None:
+    from src.data_collection import transcript_download
 
-    return dl(limit=limit).exists()
+    transcript_download.download_transcripts(limit=limit)
 
 
 # ── 2. Preprocessing ───────────────────────────────────────────────────
-def clean_transcripts() -> bool:
+def clean_transcripts() -> None:
     from src.preprocessing import transcript_cleaner
 
     transcript_cleaner.run()
-    return True
 
 
-def segment_speakers() -> bool:
+def segment_speakers() -> None:
     from src.preprocessing import speaker_segmenter
 
     speaker_segmenter.run()
-    return True
 
 
-def normalize_financials() -> bool:
+def normalize_financials() -> None:
     from src.preprocessing import financial_normalizer
 
     financial_normalizer.run()
-    return True
 
 
-def align_temporal() -> bool:
+def align_temporal() -> None:
     from src.preprocessing import temporal_aligner
 
     temporal_aligner.run()
-    return True
 
 
-def quality_report() -> bool:
+def quality_report() -> None:
     from src.preprocessing import quality_reporter
 
     quality_reporter.run()
-    return True
 
 
 # ── 3. Features + target ───────────────────────────────────────────────
-def finbert_features() -> bool:
+def finbert_features() -> None:
     from src.features import finbert_extractor
 
     finbert_extractor.run()
-    return True
 
 
-def nlp_features() -> bool:
-    from src.features import nlp_features
+def nlp_features() -> None:
+    from src.features import nlp_features as nlp
 
-    nlp_features.run()
-    return True
+    nlp.run()
 
 
-def integrate_features() -> bool:
+def integrate_features() -> None:
     from src.features import feature_integrator
 
     feature_integrator.run()
-    return True
 
 
-def build_target() -> bool:
+def build_target() -> None:
     from src.features import target_enhancer
 
     target_enhancer.run()
-    return True
 
 
-# ── 4. Modelling (current) ─────────────────────────────────────────────
-def evaluate() -> bool:
+# ── 4. Modelling ───────────────────────────────────────────────────────
+def evaluate() -> None:
     from src.evaluation.walk_forward import run_evaluation
 
-    return bool(run_evaluation())
+    run_evaluation()
 
 
-def train() -> bool:
+def train() -> None:
     from src.models.train_final import train_final_model
 
-    return bool(train_final_model())
+    train_final_model()
 
 
-def agent() -> bool:
+def agent() -> None:
     from src.agentic.orchestrator import run_orchestrator
 
-    return run_orchestrator()["status"] != "failed"
+    if run_orchestrator()["status"] == "failed":
+        raise RuntimeError("The agent run failed; see results/orchestration/latest_run.md")
 
 
-STAGES: "OrderedDict[str, tuple]" = OrderedDict([
-    # name                  (function,               group,         help)
-    ("collect-market",      (collect_market,         "collect",    "S&P 500 tickers + daily prices (yfinance)")),
-    ("collect-financials",  (collect_financials,     "collect",    "Quarterly income/balance/cash-flow statements")),
-    ("download-transcripts", (download_transcripts,  "collect",    "Real transcripts from Hugging Face")),
-    ("clean",               (clean_transcripts,      "preprocess", "Strip boilerplate, normalise text")),
-    ("segment",             (segment_speakers,       "preprocess", "Split management vs analyst speech")),
-    ("normalize",           (normalize_financials,   "preprocess", "Financial ratios + forward-fill gaps")),
-    ("align",               (align_temporal,         "preprocess", "Match calls to prior financials + prices")),
-    ("quality",             (quality_report,         "preprocess", "Data-quality report")),
-    ("finbert",             (finbert_features,       "features",   "FinBERT sentiment + 768-d embeddings")),
-    ("nlp",                 (nlp_features,           "features",   "Loughran-McDonald tone + text statistics")),
-    ("integrate",           (integrate_features,     "features",   "Merge everything into one dataset")),
-    ("target",              (build_target,           "features",   "3-day abnormal return vs S&P 500 + labels")),
-    ("evaluate",            (evaluate,               "model",      "Walk-forward CV with CIs and DeLong tests")),
-    ("train",               (train,                  "model",      "Fit the selected model, save the bundle")),
-    ("agent",               (agent,                  "model",      "LangGraph run: quality gates -> select -> train")),
-])
+# name -> (function, group, what it does). Listed in the order a full run needs.
+STAGES = {
+    "collect-market": (collect_market, "collect", "S&P 500 tickers + daily prices (yfinance)"),
+    "collect-financials": (collect_financials, "collect", "Quarterly financial statements"),
+    "download-transcripts": (download_transcripts, "collect", "Real transcripts (Hugging Face)"),
+    "clean": (clean_transcripts, "preprocess", "Strip boilerplate, tidy the text"),
+    "segment": (segment_speakers, "preprocess", "Split management vs analyst speech"),
+    "normalize": (normalize_financials, "preprocess", "Financial ratios + forward-fill gaps"),
+    "align": (align_temporal, "preprocess", "Match calls to prior financials + prices"),
+    "quality": (quality_report, "preprocess", "Data-quality report"),
+    "finbert": (finbert_features, "features", "FinBERT tone + 768-number embeddings"),
+    "nlp": (nlp_features, "features", "Dictionary tone + text statistics"),
+    "integrate": (integrate_features, "features", "Join everything into one dataset"),
+    "target": (build_target, "features", "3-day return vs the S&P 500 + label"),
+    "evaluate": (evaluate, "model", "Walk-forward CV with CIs and DeLong tests"),
+    "train": (train, "model", "Fit the selected model, save the bundle"),
+    "agent": (agent, "model", "LangGraph run: quality gates -> select -> train"),
+}
 
 GROUPS = {
     "collect": ["collect-market", "collect-financials", "download-transcripts"],
@@ -152,15 +145,18 @@ REBUILD_DATASET = GROUPS["preprocess"] + GROUPS["features"]
 
 
 def run_stage(name: str, **kwargs) -> bool:
-    func, _, _ = STAGES[name]
-    print(f"\n━━ {name} ━━")
-    ok = bool(func(**kwargs))
-    print(f"━━ {name}: {'OK' if ok else 'FAILED'} ━━")
-    return ok
-
-
-def run_many(names) -> bool:
-    for name in names:
-        if not run_stage(name):
-            return False
+    """Run one stage. Returns False (after logging the full error) if it fails."""
+    function = STAGES[name][0]
+    log.info("── %s ──", name)
+    try:
+        function(**kwargs)
+    except Exception:  # any failure stops the run; the traceback is logged
+        log.exception("Stage '%s' failed", name)
+        return False
+    log.info("── %s: done ──", name)
     return True
+
+
+def run_many(names: list[str]) -> bool:
+    """Run stages in order, stopping at the first failure."""
+    return all(run_stage(name) for name in names)

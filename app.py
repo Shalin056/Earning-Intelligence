@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 
 import numpy as np
 import pandas as pd
@@ -22,6 +23,8 @@ from config import EVALUATION_DIR, MODEL_BUNDLE_PATH, PROJECT_ROOT, RESULTS_DIR
 from src.inference.feature_names import friendly_name
 
 st.set_page_config(page_title="ECRIE — Earnings Call Intelligence", page_icon="📈", layout="wide")
+
+log = logging.getLogger(__name__)
 
 TEAL, RED, GREY = "#2a9d8f", "#c0392b", "#8aa1b4"
 SAMPLES_DIR = PROJECT_ROOT / "samples"
@@ -95,7 +98,7 @@ selected = evaluation["production_config"] if evaluation else None
 
 def ordinal(n: float) -> str:
     """12 -> '12th', 21 -> '21st'."""
-    n = int(round(n))
+    n = round(n)
     suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
     return f"{n}{suffix}"
 
@@ -135,7 +138,7 @@ def page_overview():
              ("Features", f"{sum(d['n_features'].values())}",
               f"{d['n_features']['financial']} financial · {d['n_features']['text']} text · "
               f"{d['n_features']['embedding']} FinBERT")]
-    for col, (label, value, note) in zip(st.columns(4), cards):
+    for col, (label, value, note) in zip(st.columns(4), cards, strict=True):
         col.metric(label, value)
         col.caption(note)
 
@@ -174,7 +177,8 @@ def page_overview():
   95% CI excludes a coin flip ({fmt_p(cfg['p_value_vs_random'])}). That's consistent with
   how efficient markets are around earnings: there's very little left to predict.
 - **Call language holds about as much signal as reported financials.** Text-only AUC
-  {best_text.get('auc', float('nan')):.3f} vs financial-only {best_fin.get('auc', float('nan')):.3f};
+  {best_text.get('auc', float('nan')):.3f} vs financial-only
+  {best_fin.get('auc', float('nan')):.3f};
   the difference isn't statistically significant (see the evaluation report).
 {complexity}
 {decile_text(dec)}
@@ -218,7 +222,7 @@ def page_analyze():
 
                 text = read_upload(upload.getvalue())
         picked = st.selectbox("Company ticker (optional, adds its latest financials)",
-                              ["(unknown)"] + predictor.known_tickers,
+                              ["(unknown)", *predictor.known_tickers],
                               help="Only S&P 500 tickers in the training data are listed.")
         ticker = "" if picked == "(unknown)" else picked
 
@@ -231,11 +235,13 @@ def page_analyze():
         try:
             with st.spinner("Cleaning → splitting speakers → FinBERT → scoring "
                             "(the first run also loads FinBERT, about 30 seconds)…"):
-                st.session_state["result"] = ((text, ticker), score_call(text, ticker, MODEL_VERSION))
+                result = score_call(text, ticker, MODEL_VERSION)
+            st.session_state["result"] = ((text, ticker), result)
         except ValueError as e:          # input the model can't score: say why
             st.session_state.pop("result", None)
             st.warning(str(e))
         except Exception as e:           # e.g. FinBERT download failed
+            log.exception("Scoring failed")  # full details go to the server log
             st.session_state.pop("result", None)
             st.error(f"Something went wrong while scoring ({type(e).__name__}). "
                      "Please try again in a minute.")
@@ -292,7 +298,8 @@ def show_result(pred):
                        color_discrete_map={"positive": TEAL, "negative": RED, "neutral": GREY},
                        category_orders={"tone": ["positive", "neutral", "negative"]})
         fig_t.update_layout(height=200, margin=dict(l=0, r=0, t=10, b=0), xaxis_tickformat=".0%",
-                            legend=dict(orientation="h", y=-0.35), xaxis_title=None, yaxis_title=None)
+                            legend=dict(orientation="h", y=-0.35),
+                            xaxis_title=None, yaxis_title=None)
         st.plotly_chart(fig_t, use_container_width=True)
         st.caption("FinBERT (a finance-tuned language model) reads management's and analysts' "
                    "speech separately, with legal disclaimers removed.")
@@ -317,7 +324,8 @@ def page_backtest():
     else:
         backtest_charts(view, col)
 
-    show = view[["ticker", "quarter", "transcript_date", col, "abnormal_return", "label_binary"]].copy()
+    columns = ["ticker", "quarter", "transcript_date", col, "abnormal_return", "label_binary"]
+    show = view[columns].copy()
     show["transcript_date"] = show["transcript_date"].dt.date
     show = show.rename(columns={col: "predicted_p", "label_binary": "beat_sp500"})
     st.dataframe(show.sort_values("transcript_date", ascending=False), use_container_width=True,
@@ -350,7 +358,8 @@ def backtest_charts(view: pd.DataFrame, col: str):
                            nbins=40, barmode="overlay", opacity=0.6,
                            color_discrete_map={"beat": TEAL, "lagged": RED},
                            labels={col: "Predicted probability", "color": "Actual"})
-        fig.update_layout(height=340, title="Predictions by actual outcome", margin=dict(t=40, b=10))
+        fig.update_layout(height=340, title="Predictions by actual outcome",
+                          margin=dict(t=40, b=10))
         st.plotly_chart(fig, use_container_width=True)
 
 
@@ -380,7 +389,8 @@ def page_agent():
 
     nodes = ["check_data", "rebuild_dataset", "check_features", "evaluate_candidate",
              "next_candidate", "train_final", "report"]
-    st.graphviz_chart("digraph { rankdir=LR; bgcolor=transparent; edge [color=gray, fontcolor=gray];"
+    st.graphviz_chart("digraph { rankdir=LR; bgcolor=transparent; "
+                      "edge [color=gray, fontcolor=gray];"
                       + "".join(node(n) for n in nodes) + """
         check_data -> check_features [label="ok"];
         check_data -> rebuild_dataset [label="missing / too small"];

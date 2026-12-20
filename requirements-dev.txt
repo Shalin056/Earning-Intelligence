@@ -10,5 +10,6 @@ datasets==4.8.5
 langgraph==1.1.2
 matplotlib==3.10.1
 
-# Tests
+# Tests and lint
 pytest==9.0.2
+ruff==0.17.8

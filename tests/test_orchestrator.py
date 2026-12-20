@@ -1,4 +1,3 @@
-import numpy as np
 import pytest
 
 from src.agentic.orchestrator import Orchestrator, run_orchestrator
@@ -87,7 +86,7 @@ def test_missing_data_triggers_rebuild_then_continues(big_toy, tmp_path):
 def test_unusable_embeddings_remove_embedding_models(big_toy, tmp_path):
     emb_cols = [c for c in big_toy.columns if c.startswith("embedding_")]
     big_toy[emb_cols] = 0.0  # FinBERT "failed" for every call
-    scores = {name: (0.56, 0.53) for name in CANDIDATE_LADDER}
+    scores = dict.fromkeys(CANDIDATE_LADDER, (0.56, 0.53))
     orch, trained = make_orch(big_toy, tmp_path, scores)
     run = run_orchestrator(orch, save=False)
     assert run["use_embeddings"] is False
@@ -114,7 +113,7 @@ def test_crashed_node_resumes_from_checkpoint(big_toy, tmp_path):
             raise RuntimeError("transient failure")
         return _metrics(0.56, 0.53)
 
-    orch, trained = make_orch(big_toy, tmp_path, {})
+    orch, _ = make_orch(big_toy, tmp_path, {})
     orch._evaluate = flaky
     run = run_orchestrator(orch, save=False)
     assert run["status"] == "success" and run["resumes"] == 1

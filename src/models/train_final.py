@@ -10,6 +10,7 @@ ticker's most recent financial snapshot, and the cross-validated metrics.
 from __future__ import annotations
 
 import json
+import logging
 import platform
 from datetime import datetime
 
@@ -21,6 +22,8 @@ import xgboost
 from config import EVALUATION_DIR, MODEL_BUNDLE_PATH
 from src.evaluation.walk_forward import dataset_groups, load_dataset
 from src.models.pipeline import CONFIGS, PRODUCTION_CONFIG, TARGET, build_pipeline
+
+log = logging.getLogger(__name__)
 
 BUNDLE_VERSION = 1
 
@@ -112,7 +115,7 @@ def train_final_model(config_name: str | None = None, df=None, save_path=MODEL_B
         "cv_metrics": cv,
         "gate_passed": summary.get("gate_passed") if summary else None,
         "training": {
-            "rows": int(len(df)),
+            "rows": len(df),
             "tickers": int(df.ticker.nunique()),
             "date_min": str(df.transcript_date.min().date()),
             "date_max": str(df.transcript_date.max().date()),
@@ -125,5 +128,6 @@ def train_final_model(config_name: str | None = None, df=None, save_path=MODEL_B
     save_path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, save_path, compress=3)
     size_kb = save_path.stat().st_size / 1024
-    print(f"Trained '{config_name}' on {len(df):,} calls -> {save_path} ({size_kb:.0f} KB)")
+    log.info("Trained '%s' on %s calls -> %s (%.0f KB)", config_name, f"{len(df):,}", save_path,
+             size_kb)
     return bundle

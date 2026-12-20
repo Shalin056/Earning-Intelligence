@@ -16,6 +16,7 @@ select = [
 ]
 ignore = [
     "RUF001", "RUF002", "RUF003",   # the docs and UI use typographic characters (–, ’, ×) on purpose
+    "C408",                         # dict(l=0, r=0) reads better than {"l": 0, "r": 0} for plot settings
 ]
 
 [lint.per-file-ignores]

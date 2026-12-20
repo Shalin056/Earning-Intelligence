@@ -3,14 +3,20 @@ import pytest
 
 from src.evaluation.walk_forward import constant_columns
 from src.models.pipeline import (
-    CANDIDATE_LADDER, CONFIGS, LEAK_COLUMNS, FeatureBuilder, build_pipeline, feature_groups,
-    passes_gate, select_config,
+    CANDIDATE_LADDER,
+    CONFIGS,
+    LEAK_COLUMNS,
+    FeatureBuilder,
+    build_pipeline,
+    feature_groups,
+    passes_gate,
+    select_config,
 )
 
 
 def test_feature_groups_never_contain_leakage(toy_df):
     groups = feature_groups(toy_df.columns, constant_columns(toy_df))
-    used = set(sum(groups.values(), []))
+    used = {column for columns in groups.values() for column in columns}
     assert not used & LEAK_COLUMNS
     assert "price_after_earnings" not in used and "label_binary" not in used
     assert "total_management_words" not in used  # constant columns dropped
@@ -63,7 +69,7 @@ def test_select_config_follows_ladder_not_best_score():
     }
     assert select_config(results) == (CANDIDATE_LADDER[1], True)
     failing = {k: {"pooled": {"auc": v, "ci_low": 0.4}} for k, v in
-               zip(CANDIDATE_LADDER, [0.50, 0.515, 0.51, 0.505])}
+               zip(CANDIDATE_LADDER, [0.50, 0.515, 0.51, 0.505], strict=True)}
     assert select_config(failing) == (CANDIDATE_LADDER[1], False)
 
 

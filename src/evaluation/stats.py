@@ -11,7 +11,8 @@ def bootstrap_auc(y, p, n_boot: int = 2000, seed: int = 0, alpha: float = 0.05) 
     """Percentile bootstrap CI for ROC-AUC, plus a one-sided p-value for AUC <= 0.5."""
     y, p = np.asarray(y), np.asarray(p)
     if len(np.unique(y)) < 2:
-        raise ValueError("AUC needs both classes (some calls that beat the market and some that didn't).")
+        raise ValueError(
+            "AUC needs both classes (some calls that beat the market and some that didn't).")
     rng = np.random.default_rng(seed)
     n = len(y)
     aucs = []

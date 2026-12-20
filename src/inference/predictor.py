@@ -15,8 +15,8 @@ import os
 # transformers otherwise imports TensorFlow if it happens to be installed (slow, unused).
 os.environ.setdefault("USE_TF", "0")
 
-from dataclasses import dataclass, field  # noqa: E402
-from typing import Callable
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 import joblib
 import numpy as np
@@ -130,7 +130,8 @@ def clean_ticker(ticker: str | None) -> str:
 
 
 class EarningsCallPredictor:
-    def __init__(self, bundle_path=MODEL_BUNDLE_PATH, featurizer: TranscriptFeaturizer | None = None):
+    def __init__(self, bundle_path=MODEL_BUNDLE_PATH,
+                 featurizer: TranscriptFeaturizer | None = None):
         self.bundle = joblib.load(bundle_path)
         self.pipeline = self.bundle["pipeline"]
         self._featurizer = featurizer
@@ -160,12 +161,15 @@ class EarningsCallPredictor:
         raw = float(self.pipeline.predict_proba(row)[0, 1])
         prob = float(apply_platt(raw, self.bundle.get("calibrator")))
         ref = self.bundle.get("oof_reference")
-        pct = float(np.searchsorted(ref, raw) / len(ref) * 100) if ref is not None and len(ref) else None
+        pct = None
+        if ref is not None and len(ref):
+            pct = float(np.searchsorted(ref, raw) / len(ref) * 100)
         return Prediction(
             probability=prob, raw_score=raw, percentile=pct, ticker=ticker,
             financials_as_of=as_of, contributions=self.contributions(row).head(top_k),
             model={"config": self.bundle["config"], "cv": self.bundle.get("cv_metrics"),
-                   "training": self.bundle["training"], "gate_passed": self.bundle.get("gate_passed")},
+                   "training": self.bundle["training"],
+                   "gate_passed": self.bundle.get("gate_passed")},
         )
 
     def predict_text(self, text: str, ticker: str = "", top_k: int = 12) -> Prediction:

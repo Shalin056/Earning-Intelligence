@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
-
 from conftest import SAMPLE_TRANSCRIPT
+
 from src.data_collection.transcript_download import row_to_record, split_prepared_qa
 from src.inference.predictor import EarningsCallPredictor, TranscriptFeaturizer
 from src.models.train_final import train_final_model
@@ -101,8 +101,9 @@ def test_disclaimers_are_stripped_before_finbert():
 
 def test_finbert_probs_are_reordered_by_label_name():
     """ProsusAI/finbert's head is {0: positive, 1: negative, 2: neutral}; outputs must be [neg, neu, pos]."""
-    import torch
     from types import SimpleNamespace
+
+    import torch
 
     from src.features.finbert_extractor import finbert_forward
 

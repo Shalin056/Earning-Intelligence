@@ -90,7 +90,8 @@ def check_transcript(text: str | None) -> tuple[str, list[str]]:
     words = text.split()
     if len(words) < MIN_WORDS:
         raise ValueError(
-            f"This is too short to be an earnings call ({len(words):,} word{'' if len(words) == 1 else 's'}). "
+            f"This is too short to be an earnings call "
+            f"({len(words):,} word{'' if len(words) == 1 else 's'}). "
             "Paste a full transcript; real calls are usually 5,000 to 15,000 words.")
 
     letters_only = re.findall(r"[a-z']+", text.lower())

@@ -44,7 +44,8 @@ def test_features_exclude_leakage(df):
     from src.models.pipeline import LEAK_COLUMNS
 
     groups = dataset_groups(df)
-    assert not set(sum(groups.values(), [])) & LEAK_COLUMNS
+    used = {column for columns in groups.values() for column in columns}
+    assert not used & LEAK_COLUMNS
     assert len(groups["embedding"]) == 768
 
 

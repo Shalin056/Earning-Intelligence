@@ -13,6 +13,7 @@ Why this replaces the old single 70/30 split as the headline number:
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 
 import numpy as np
@@ -23,9 +24,16 @@ from sklearn.metrics import roc_auc_score
 from config import CV_FOLDS, EVALUATION_DIR, FINAL_DATA_DIR, TEST_SIZE
 from src.evaluation.stats import bootstrap_auc, delong_test
 from src.models.pipeline import (
-    BASELINE_CONFIG, CANDIDATE_LADDER, CONFIGS, TARGET, build_pipeline, feature_groups,
+    BASELINE_CONFIG,
+    CANDIDATE_LADDER,
+    CONFIGS,
+    TARGET,
+    build_pipeline,
+    feature_groups,
     select_config,
 )
+
+log = logging.getLogger(__name__)
 
 
 # ── Data ───────────────────────────────────────────────────────────────
@@ -65,7 +73,8 @@ def _embargo(df, train_idx, test_start) -> np.ndarray:
 def walk_forward_folds(df: pd.DataFrame, n_folds: int = CV_FOLDS):
     n_dates = df["transcript_date"].nunique()
     if n_dates < n_folds + 1:
-        raise ValueError(f"Walk-forward CV needs at least {n_folds + 1} distinct call dates, got {n_dates}.")
+        raise ValueError(
+            f"Walk-forward CV needs at least {n_folds + 1} distinct call dates, got {n_dates}.")
     blocks = _date_blocks(df["transcript_date"], n_folds + 1)
     folds = []
     for k in range(1, n_folds + 1):
@@ -73,9 +82,10 @@ def walk_forward_folds(df: pd.DataFrame, n_folds: int = CV_FOLDS):
         train_idx = np.where(blocks < k)[0]
         test_start = df.loc[test_idx, "transcript_date"].min()
         train_idx = _embargo(df, train_idx, test_start)
-        # A fold the model can't learn from (no rows, or only one outcome) is a data problem, say so.
+        # A fold the model can't learn from (no rows, or one outcome) is a data problem: say so.
         if len(train_idx) == 0 or df.loc[train_idx, TARGET].nunique() < 2:
-            raise ValueError(f"Fold {k}: the training window has too few calls or only one outcome.")
+            raise ValueError(
+                f"Fold {k}: the training window has too few calls or only one outcome.")
         folds.append((train_idx, test_idx))
     return folds
 
@@ -142,26 +152,25 @@ def run_evaluation(config_names=None, n_boot: int = 2000, save: bool = True, df=
     folds = walk_forward_folds(df)
     names = config_names or list(CONFIGS)
 
-    print(f"Dataset: {len(df):,} calls, {df.ticker.nunique()} tickers, "
-          f"{df.transcript_date.min().date()} -> {df.transcript_date.max().date()}")
-    print(f"Features: financial={len(groups['financial'])}, text={len(groups['text'])}, "
-          f"embedding={len(groups['embedding'])}")
-    print(f"Walk-forward folds (train/test sizes): "
-          f"{[(len(a), len(b)) for a, b in folds]}\n")
+    log.info("Dataset: %s calls, %d tickers, %s -> %s", f"{len(df):,}", df.ticker.nunique(),
+             df.transcript_date.min().date(), df.transcript_date.max().date())
+    log.info("Features: financial=%d, text=%d, embedding=%d",
+             len(groups["financial"]), len(groups["text"]), len(groups["embedding"]))
+    log.info("Walk-forward folds (train/test sizes): %s", [(len(a), len(b)) for a, b in folds])
 
     results = {}
     for name in names:
         r = evaluate_config(df, groups, CONFIGS[name], folds, n_boot=n_boot)
         results[name] = r
         pl = r["pooled"]
-        print(f"  {name:18s} fold-mean AUC {r['mean_fold_auc']:.3f} ± {r['std_fold_auc']:.3f} | "
-              f"pooled {pl['auc']:.3f} [{pl['ci_low']:.3f}, {pl['ci_high']:.3f}]")
+        log.info("%-18s fold-mean AUC %.3f ± %.3f | pooled %.3f [%.3f, %.3f]", name,
+                 r["mean_fold_auc"], r["std_fold_auc"], pl["auc"], pl["ci_low"], pl["ci_high"])
 
     y = df[TARGET].to_numpy()
     mask = ~np.isnan(next(iter(results.values()))["oof"])
     selected, gate_passed = select_config(results)
-    print(f"\nSelected model (first on the ladder to pass the gate): {selected}"
-          f"{'' if gate_passed else '  [NO config passed the gate]'}")
+    log.info("Selected model (first on the ladder to pass the gate): %s%s", selected,
+             "" if gate_passed else "  [NO config passed the gate]")
 
     # Does each config beat the financial-only baseline? (paired DeLong)
     comparisons = {}
@@ -176,7 +185,7 @@ def run_evaluation(config_names=None, n_boot: int = 2000, save: bool = True, df=
     for name in {selected, BASELINE_CONFIG} & set(names):
         p = fit_predict(df, groups, CONFIGS[name], tr, te)
         holdout[name] = bootstrap_auc(y[te], p, n_boot=n_boot)
-    holdout_info = {"train_rows": int(len(tr)), "test_rows": int(len(te)),
+    holdout_info = {"train_rows": len(tr), "test_rows": len(te),
                     "test_start": str(df.loc[te, "transcript_date"].min().date())}
 
     deciles = decile_returns(df, results[selected]["oof"])
@@ -184,14 +193,14 @@ def run_evaluation(config_names=None, n_boot: int = 2000, save: bool = True, df=
     summary = {
         "generated": datetime.now().isoformat(timespec="seconds"),
         "dataset": {
-            "rows": int(len(df)), "tickers": int(df.ticker.nunique()),
+            "rows": len(df), "tickers": int(df.ticker.nunique()),
             "date_min": str(df.transcript_date.min().date()),
             "date_max": str(df.transcript_date.max().date()),
             "positive_rate": float(df[TARGET].mean()),
             "n_features": {k: len(v) for k, v in groups.items()},
         },
         "cv": {"n_folds": len(folds), "oof_rows": int(mask.sum()),
-               "fold_sizes": [[int(len(a)), int(len(b))] for a, b in folds]},
+               "fold_sizes": [[len(a), len(b)] for a, b in folds]},
         "configs": {k: {kk: vv for kk, vv in v.items() if kk != "oof"} for k, v in results.items()},
         "comparisons": comparisons,
         "holdout_70_30": {"info": holdout_info, "results": holdout},
@@ -231,7 +240,7 @@ def save_outputs(df, results, summary) -> None:
 
     _plots(summary)
     (EVALUATION_DIR / "REPORT.md").write_text(render_report(summary), encoding="utf-8")
-    print(f"\nSaved evaluation outputs -> {EVALUATION_DIR}")
+    log.info("Saved evaluation outputs to %s", EVALUATION_DIR)
 
 
 def _plots(summary) -> None:
@@ -248,7 +257,7 @@ def _plots(summary) -> None:
     colors = ["#2a9d8f" if k == summary["production_config"] else "#8aa1b4" for k in names]
     ax.barh(names, auc, xerr=[lo, hi], color=colors, capsize=3)
     ax.axvline(0.5, color="#c0392b", ls="--", lw=1, label="random (0.5)")
-    ax.set_xlim(0.45, max(0.6, max(a + h for a, h in zip(auc, hi)) + 0.01))
+    ax.set_xlim(0.45, max(0.6, max(a + h for a, h in zip(auc, hi, strict=True)) + 0.01))
     ax.set_xlabel("Pooled out-of-fold ROC-AUC (95% bootstrap CI)")
     ax.set_title("Walk-forward CV: predicting 3-day abnormal-return direction")
     ax.legend(loc="lower right")
@@ -259,7 +268,8 @@ def _plots(summary) -> None:
     if summary["deciles"]:
         d = pd.DataFrame(summary["deciles"]["by_decile"])
         fig, ax = plt.subplots(figsize=(7, 3.8))
-        ax.bar(d["decile"], d["mean"] * 100, color=["#c0392b" if v < 0 else "#2a9d8f" for v in d["mean"]])
+        colors = ["#c0392b" if v < 0 else "#2a9d8f" for v in d["mean"]]
+        ax.bar(d["decile"], d["mean"] * 100, color=colors)
         ax.axhline(0, color="black", lw=0.8)
         ax.set_xlabel("Predicted-probability decile (1 = most bearish, 10 = most bullish)")
         ax.set_ylabel("Mean 3-day abnormal return (%)")
@@ -308,7 +318,8 @@ def render_report(s) -> str:
         lines.append(f"| `{name.split('_vs_')[0]}` | {c['delta']:+.3f} | {c['p_value']:.3f} |")
     h = s["holdout_70_30"]
     lines += ["", "## Single chronological 70/30 hold-out (the original project's protocol)", "",
-              f"Train {h['info']['train_rows']:,} rows (after embargo), test {h['info']['test_rows']:,} "
+              f"Train {h['info']['train_rows']:,} rows (after embargo), "
+              f"test {h['info']['test_rows']:,} "
               f"rows from {h['info']['test_start']}.", "",
               "| Config | AUC [95% CI] |", "|---|---|"]
     for name, r in h["results"].items():
@@ -319,5 +330,6 @@ def render_report(s) -> str:
                   f"Top-decile minus bottom-decile mean 3-day abnormal return: "
                   f"**{dd['top_minus_bottom'] * 100:+.2f} pp** (Welch t = {dd['t_stat']:.2f}, "
                   f"p = {dd['p_value']:.3f}).", "",
-                  "![AUC by config](auc_by_config.png)", "", "![Decile returns](decile_returns.png)"]
+                  "![AUC by config](auc_by_config.png)", "",
+                  "![Decile returns](decile_returns.png)"]
     return "\n".join(lines) + "\n"
