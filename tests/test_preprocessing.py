@@ -76,3 +76,17 @@ def test_lookahead_check_flags_a_statement_dated_after_the_call():
     assert lookahead_problems(aligned) == ["1 records: financial statement dated after the call"]
     aligned["financial_date"] = "2024-03-31"
     assert lookahead_problems(aligned) == []
+
+
+def test_sec_rows_win_and_yahoo_only_fills_missing_quarters():
+    from src.preprocessing.financial_normalizer import combine_sources
+
+    sec = pd.DataFrame({"Ticker": ["A", "A"], "Date": ["2023-03-31", "2023-06-30"], "Cash": [1.0, 2.0]})
+    yahoo = pd.DataFrame({"Ticker": ["A", "A", "B"],
+                          "Date": ["2023-07-01", "2023-12-31", "2023-06-30"],   # A's Jul 1 = Jun 30 quarter
+                          "Cash": [99.0, 3.0, 5.0]})
+    out = combine_sources(sec, yahoo)
+    assert list(zip(out["Ticker"], out["Date"], out["Cash"], strict=True)) == [
+        ("A", "2023-03-31", 1.0), ("A", "2023-06-30", 2.0), ("A", "2023-12-31", 3.0),
+        ("B", "2023-06-30", 5.0)]
+    assert combine_sources(pd.DataFrame(), yahoo).equals(yahoo)    # no SEC file yet: Yahoo only

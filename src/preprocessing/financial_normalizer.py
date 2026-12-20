@@ -1,13 +1,15 @@
 """
 Step 2c: prepare the financial statement data.
 
-Adds six standard ratios (from the raw dollar values, so 0.25 still means 25%)
-and carries each company's last known value forward over gaps. It deliberately
+Combines the two sources: SEC EDGAR first (true quarterly figures, as first
+reported), and Yahoo Finance only for quarters EDGAR doesn't have. Then adds
+six standard ratios (from the raw dollar values, so 0.25 still means 25%) and
+carries each company's last known value forward over gaps. It deliberately
 does NOT clip, median-fill or scale: those steps learn from the data, so they
 run inside the model pipeline on each training fold (src/models/pipeline.py),
 which keeps later quarters from shaping earlier features.
 
-Input:  data/raw/financial/financial_features.csv
+Input:  data/raw/financial/sec_financial_features.csv (if downloaded) and financial_features.csv
 Output: data/processed/financial/financial_features_normalized.csv (+ metadata and statistics)
 """
 
@@ -35,6 +37,24 @@ RATIOS = {
 }
 
 
+SAME_QUARTER_DAYS = 15   # two sources' dates this close apart describe the same quarter
+
+
+def combine_sources(sec: pd.DataFrame, yahoo: pd.DataFrame) -> pd.DataFrame:
+    """EDGAR rows, plus the Yahoo rows for quarters EDGAR doesn't cover."""
+    if sec.empty:
+        return yahoo
+    sec_dates = sec[["Ticker", "Date"]].assign(sec_date=pd.to_datetime(sec["Date"]))
+    yahoo = yahoo.assign(when=pd.to_datetime(yahoo["Date"].str[:10]))
+    nearest = pd.merge_asof(
+        yahoo.sort_values("when"), sec_dates.drop(columns="Date").sort_values("sec_date"),
+        left_on="when", right_on="sec_date", by="Ticker", direction="nearest",
+        tolerance=pd.Timedelta(days=SAME_QUARTER_DAYS))
+    extra = nearest[nearest["sec_date"].isna()].drop(columns=["when", "sec_date"])
+    combined = pd.concat([sec, extra.assign(Date=extra["Date"].str[:10])], ignore_index=True)
+    return combined.sort_values(["Ticker", "Date"]).reset_index(drop=True)
+
+
 def add_ratios(df: pd.DataFrame) -> pd.DataFrame:
     """Add each ratio whose inputs exist. A zero denominator gives 0; a missing input gives NaN."""
     df = df.copy()
@@ -53,7 +73,13 @@ def fill_forward(df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
 
 
 def run() -> pd.DataFrame:
-    raw = pd.read_csv(RAW_DATA_DIR / "financial" / "financial_features.csv")
+    folder = RAW_DATA_DIR / "financial"
+    yahoo = pd.read_csv(folder / "financial_features.csv")
+    sec_path = folder / "sec_financial_features.csv"
+    sec = pd.read_csv(sec_path) if sec_path.exists() else pd.DataFrame()
+    raw = combine_sources(sec, yahoo)
+    log.info("Financial statements: %s from SEC EDGAR, %s from Yahoo Finance",
+             f"{len(sec):,}", f"{len(raw) - len(sec):,}")
     with_ratios = add_ratios(raw)
     features = [c for c in with_ratios.columns if c not in ("Ticker", "Date")]
     rows_with_gaps = int(with_ratios[features].isna().any(axis=1).sum())

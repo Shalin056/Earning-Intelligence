@@ -17,6 +17,15 @@ if sys.platform == "win32":
 
 # ── Paths ──────────────────────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).resolve().parent
+
+# Private settings (such as the SEC contact below) go in a local .env file,
+# one KEY=value per line. Git ignores it, so they never reach the public repo.
+_env_file = PROJECT_ROOT / ".env"
+if _env_file.exists():
+    for _line in _env_file.read_text(encoding="utf-8-sig").splitlines():   # -sig: Windows BOM
+        _key, _sep, _value = _line.partition("=")
+        if _sep and not _line.lstrip().startswith("#"):
+            os.environ.setdefault(_key.strip(), _value.strip())
 DATA_DIR = Path(os.environ.get("ECRIE_DATA_DIR", PROJECT_ROOT / "data"))
 RAW_DATA_DIR = DATA_DIR / "raw"
 PROCESSED_DATA_DIR = DATA_DIR / "processed"
@@ -37,6 +46,9 @@ START_DATE = "2016-01-01"
 END_DATE = "2026-02-19"
 TARGET_COMPANIES = 500  # S&P 500
 TRANSCRIPT_DATASET = "Bose345/sp500_earnings_transcripts"  # Hugging Face
+# SEC EDGAR asks every automated client to identify itself: "Name email@example.com".
+# Set it in .env (see above); it is only sent to sec.gov.
+SEC_CONTACT = os.environ.get("ECRIE_SEC_CONTACT", "")
 
 # ── Modelling ──────────────────────────────────────────────────────────
 RANDOM_SEED = 42

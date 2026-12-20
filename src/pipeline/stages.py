@@ -33,6 +33,15 @@ def collect_financials() -> None:
     financial_statements.run(tickers)
 
 
+def collect_sec_financials() -> None:
+    import pandas as pd
+
+    from src.data_collection import sec_financials
+
+    tickers = pd.read_csv(RAW_DATA_DIR / "market" / "sp500_tickers.csv")["Ticker"].tolist()
+    sec_financials.run(tickers)
+
+
 def download_transcripts(limit: int | None = None) -> None:
     from src.data_collection import transcript_download
 
@@ -118,7 +127,8 @@ def agent() -> None:
 # name -> (function, group, what it does). Listed in the order a full run needs.
 STAGES = {
     "collect-market": (collect_market, "collect", "S&P 500 tickers + daily prices (yfinance)"),
-    "collect-financials": (collect_financials, "collect", "Quarterly financial statements"),
+    "collect-financials": (collect_financials, "collect", "Quarterly financials (Yahoo Finance)"),
+    "collect-sec": (collect_sec_financials, "collect", "Quarterly financials (SEC EDGAR)"),
     "download-transcripts": (download_transcripts, "collect", "Real transcripts (Hugging Face)"),
     "clean": (clean_transcripts, "preprocess", "Strip boilerplate, tidy the text"),
     "segment": (segment_speakers, "preprocess", "Split management vs analyst speech"),
@@ -135,7 +145,7 @@ STAGES = {
 }
 
 GROUPS = {
-    "collect": ["collect-market", "collect-financials", "download-transcripts"],
+    "collect": ["collect-market", "collect-financials", "collect-sec", "download-transcripts"],
     "preprocess": ["clean", "segment", "normalize", "align", "quality"],
     "features": ["finbert", "nlp", "integrate", "target"],
     "model": ["evaluate", "train"],

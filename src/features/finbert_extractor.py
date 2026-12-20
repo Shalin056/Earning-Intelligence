@@ -13,7 +13,8 @@ The helpers below are shared with the app (src/inference/predictor.py), so
 training and live scoring feed FinBERT identical input.
 
 Input:  segmented transcripts (only calls that survived alignment)
-Output: data/features/finbert_features.csv (about 85 minutes on a CPU; reused if up to date)
+Output: data/features/finbert_features.csv (about 1.5 s a call on a CPU; calls whose
+        input hasn't changed are reused)
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import os
 
 os.environ.setdefault("USE_TF", "0")  # stop transformers from importing TensorFlow
 
+import hashlib
 import logging
 import re
 
@@ -112,18 +114,29 @@ def finbert_feature_dict(management_probs, analyst_probs, embedding) -> dict:
 
 
 # ── Batch extraction for the training data ─────────────────────────────
-def load_model():
+def load_tokenizer():
     import transformers
-    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+    from transformers import AutoTokenizer
 
     transformers.logging.set_verbosity_error()   # long inputs are expected before windowing
-    tokenizer = AutoTokenizer.from_pretrained(FINBERT_MODEL)
+    return AutoTokenizer.from_pretrained(FINBERT_MODEL)
+
+
+def load_model():
+    from transformers import AutoModelForSequenceClassification
+
     model = AutoModelForSequenceClassification.from_pretrained(FINBERT_MODEL).eval()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
     if device.type == "cuda":
         model = model.half()                      # faster, and precise enough for this
-    return model, tokenizer, device
+    return model, device
+
+
+def input_key(management_window: str, analyst_window: str | None) -> str:
+    """Fingerprint of exactly what FinBERT reads for one call (and which FinBERT reads it)."""
+    text = "\x00".join([FINBERT_MODEL, management_window, analyst_window or "<no analyst>"])
+    return hashlib.md5(text.encode("utf-8")).hexdigest()
 
 
 def encode(texts: list[str | None], model, tokenizer, device, label: str):
@@ -142,37 +155,40 @@ def encode(texts: list[str | None], model, tokenizer, device, label: str):
 
 def run() -> pd.DataFrame:
     transcripts = load_aligned_transcripts()
-    keys = [(t["ticker"], t["quarter"]) for t in transcripts]
-    output = FEATURES_DIR / "finbert_features.csv"
-
-    # The full run takes over an hour on a CPU: reuse the saved file if it covers the same calls.
-    if output.exists():
-        saved = pd.read_csv(output)
-        if list(zip(saved["ticker"], saved["quarter"], strict=True)) == keys:
-            log.info("FinBERT features are up to date (%s calls); delete %s to recompute",
-                     f"{len(saved):,}", output.name)
-            return saved
-
-    model, tokenizer, device = load_model()
-    management_windows, analyst_windows = [], []
+    tokenizer = load_tokenizer()
+    windows = []
     for t in transcripts:
         management, analyst = t.get("management_text") or "", t.get("analyst_text") or ""
         if not management.strip() and not analyst.strip():
             management = t.get("full_text_cleaned") or " "
-        management_window, analyst_window = finbert_inputs(tokenizer, management, analyst)
-        management_windows.append(management_window)
-        analyst_windows.append(analyst_window)
+        windows.append(finbert_inputs(tokenizer, management, analyst))
+    keys = [input_key(m, a) for m, a in windows]
 
-    log.info("Running FinBERT on %s calls (%s with analyst speech) on %s",
-             f"{len(transcripts):,}", f"{sum(w is not None for w in analyst_windows):,}", device)
-    management_probs, embeddings = encode(management_windows, model, tokenizer, device,
-                                          "FinBERT management")
-    analyst_probs, _ = encode(analyst_windows, model, tokenizer, device, "FinBERT analyst")
+    # FinBERT takes about 1.5 seconds a call on a CPU, so a call whose exact input was
+    # already scored is reused; only new or changed calls are run.
+    output = FEATURES_DIR / "finbert_features.csv"
+    saved = pd.read_csv(output) if output.exists() else pd.DataFrame(columns=["input_key"])
+    saved = saved.drop_duplicates("input_key").set_index("input_key")
+    todo = [i for i, key in enumerate(keys) if key not in saved.index]
+    log.info("FinBERT: %s calls, %s already scored, %s to run",
+             f"{len(keys):,}", f"{len(keys) - len(todo):,}", f"{len(todo):,}")
 
-    rows = [{"ticker": t["ticker"], "quarter": t.get("quarter", ""), "date": t.get("date", ""),
-             **finbert_feature_dict(m, a, e)}
-            for t, m, a, e in zip(transcripts, management_probs, analyst_probs, embeddings,
-                                  strict=True)]
+    new_rows = {}
+    if todo:
+        model, device = load_model()
+        management_probs, embeddings = encode([windows[i][0] for i in todo], model, tokenizer,
+                                              device, "FinBERT management")
+        analyst_probs, _ = encode([windows[i][1] for i in todo], model, tokenizer, device,
+                                  "FinBERT analyst")
+        for i, m, a, e in zip(todo, management_probs, analyst_probs, embeddings, strict=True):
+            new_rows[keys[i]] = finbert_feature_dict(m, a, e)
+
+    rows = []
+    for t, key in zip(transcripts, keys, strict=True):
+        values = new_rows[key] if key in new_rows else saved.loc[key].drop(
+            ["ticker", "quarter", "date"]).to_dict()
+        rows.append({"ticker": t["ticker"], "quarter": t.get("quarter", ""),
+                     "date": t.get("date", ""), **values, "input_key": key})
     features = pd.DataFrame(rows)
     FEATURES_DIR.mkdir(parents=True, exist_ok=True)
     features.to_csv(output, index=False)
