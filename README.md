@@ -162,7 +162,7 @@ python ecrie.py preprocess    # clean, segment speakers, normalise financials, a
 python ecrie.py features      # FinBERT, Loughran-McDonald, integrate, build target
 python ecrie.py evaluate      # walk-forward CV report -> results/evaluation/
 python ecrie.py agent         # quality gates -> model selection -> models/ecrie_model.joblib
-python -m pytest              # 95 tests; real-data checks skip if data/ is absent
+python -m pytest              # 97 tests; real-data checks skip if data/ is absent
 ruff check .                  # lint (CI runs both)
 ```
 

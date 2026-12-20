@@ -9,7 +9,6 @@ Pages: Try it (score a call) · Results · Backtest · How it works
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 
@@ -21,6 +20,7 @@ import streamlit as st
 
 from config import EVALUATION_DIR, MODEL_BUNDLE_PATH, PROJECT_ROOT, RESULTS_DIR
 from src.inference.feature_names import friendly_name
+from src.inference.fingerprint import code_fingerprint, file_fingerprint
 
 st.set_page_config(page_title="ECRIE — Earnings Call Intelligence", page_icon="📈", layout="wide")
 
@@ -38,14 +38,9 @@ OOF_PATH = EVALUATION_DIR / "oof_predictions.csv"
 
 
 # ── Loaders ────────────────────────────────────────────────────────────
-# Streamlit keeps cached values in memory across redeploys. Each loader takes the
-# file's fingerprint as an argument, so a new model or new results pushed to
-# GitHub are picked up straight away instead of the old ones being served.
-def file_version(path) -> str:
-    """Fingerprint of a file's content ('missing' if it doesn't exist)."""
-    return hashlib.md5(path.read_bytes()).hexdigest() if path.exists() else "missing"
-
-
+# Streamlit keeps cached values in memory across redeploys. Each loader takes a
+# fingerprint of what it reads (and, for objects built from our classes, of the
+# code), so anything new pushed to GitHub is used straight away.
 @st.cache_data
 def load_eval(version: str) -> dict | None:
     return json.loads(EVAL_PATH.read_text()) if EVAL_PATH.exists() else None
@@ -56,15 +51,15 @@ def load_oof(version: str) -> pd.DataFrame | None:
     return pd.read_csv(OOF_PATH, parse_dates=["transcript_date"]) if OOF_PATH.exists() else None
 
 
-@st.cache_resource(show_spinner="Loading model…")
+@st.cache_resource(show_spinner="Loading model…", max_entries=1)   # one copy in memory
 def load_predictor(version: str):
     from src.inference.predictor import EarningsCallPredictor
 
     return EarningsCallPredictor(MODEL_BUNDLE_PATH) if MODEL_BUNDLE_PATH.exists() else None
 
 
-@st.cache_resource(show_spinner="Loading FinBERT (first run downloads ~440 MB)…")
-def load_featurizer():
+@st.cache_resource(show_spinner="Loading FinBERT (first run downloads ~440 MB)…", max_entries=1)
+def load_featurizer(code_version: str):
     from src.inference.predictor import TranscriptFeaturizer
 
     f = TranscriptFeaturizer()
@@ -85,13 +80,16 @@ def load_samples() -> dict[str, dict]:
 @st.cache_data(max_entries=32, show_spinner=False)
 def score_call(text: str, ticker: str, model_version: str):
     """Score one transcript. Cached, so re-running the same call is instant.
-    model_version is part of the cache key, so a new model never reuses old scores."""
-    predictor.featurizer = load_featurizer()
+    model_version (model file + code fingerprint) is part of the cache key,
+    so a new model or new code never reuses old scores."""
+    predictor.featurizer = load_featurizer(CODE_VERSION)
     return predictor.predict_text(text, ticker)
 
 
-MODEL_VERSION = file_version(MODEL_BUNDLE_PATH)
-evaluation, oof = load_eval(file_version(EVAL_PATH)), load_oof(file_version(OOF_PATH))
+CODE_VERSION = code_fingerprint(PROJECT_ROOT / "src")
+MODEL_VERSION = f"{file_fingerprint(MODEL_BUNDLE_PATH)}-{CODE_VERSION}"
+evaluation = load_eval(file_fingerprint(EVAL_PATH))
+oof = load_oof(file_fingerprint(OOF_PATH))
 predictor = load_predictor(MODEL_VERSION)
 selected = evaluation["production_config"] if evaluation else None
 
