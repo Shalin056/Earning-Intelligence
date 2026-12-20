@@ -56,9 +56,6 @@ class TranscriptFeaturizer:
     """Raw transcript text -> the text/sentiment/embedding features the model expects."""
 
     def __init__(self, encoder: Callable[[str, str], tuple] | None = None):
-        from src.features.nlp_features import NLPFeatureExtractor
-
-        self.nlp = NLPFeatureExtractor()
         self._encoder = encoder
 
     @property
@@ -81,8 +78,9 @@ class TranscriptFeaturizer:
         if segmented is None:
             raise ValueError("Could not segment transcript into speakers.")
         from src.features.finbert_extractor import finbert_feature_dict
+        from src.features.nlp_features import extract_features
 
-        nlp = self.nlp.extract_features_from_transcript(segmented) or {}
+        nlp = extract_features(segmented)
         mgmt = segmented.get("management_text", "")
         analyst = segmented.get("analyst_text", "")
         if not mgmt.strip() and not analyst.strip():

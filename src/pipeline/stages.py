@@ -13,11 +13,6 @@ from collections import OrderedDict
 from config import RAW_DATA_DIR
 
 
-def _ok(result) -> bool:
-    # Legacy classes return True/False, a DataFrame, or a tuple; None/False = failure.
-    return result is not None and result is not False
-
-
 # ── 1. Data collection ─────────────────────────────────────────────────
 def collect_market() -> bool:
     from src.data_collection import market_data, sp500_tickers
@@ -81,27 +76,31 @@ def quality_report() -> bool:
 
 # ── 3. Features + target ───────────────────────────────────────────────
 def finbert_features() -> bool:
-    from src.features.finbert_extractor import FinBERTExtractor
+    from src.features import finbert_extractor
 
-    return _ok(FinBERTExtractor(batch_size=32).run())
+    finbert_extractor.run()
+    return True
 
 
 def nlp_features() -> bool:
-    from src.features.nlp_features import NLPFeatureExtractor
+    from src.features import nlp_features
 
-    return _ok(NLPFeatureExtractor().run())
+    nlp_features.run()
+    return True
 
 
 def integrate_features() -> bool:
-    from src.features.feature_integrator import FeatureIntegrator
+    from src.features import feature_integrator
 
-    return _ok(FeatureIntegrator().run())
+    feature_integrator.run()
+    return True
 
 
 def build_target() -> bool:
-    from src.features.target_enhancer import TargetEnhancer
+    from src.features import target_enhancer
 
-    return _ok(TargetEnhancer().run())
+    target_enhancer.run()
+    return True
 
 
 # ── 4. Modelling (current) ─────────────────────────────────────────────

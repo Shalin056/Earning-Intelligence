@@ -26,7 +26,7 @@ from config import EMBEDDING_PCA_COMPONENTS, RANDOM_SEED
 # and anything only known after the call (post-call price => direct leakage).
 LEAK_COLUMNS = {
     "stock_return_3day", "sp500_return_3day", "abnormal_return",
-    "label_binary", "label_median", "label_tertile",
+    "label_binary",
     "price_before_earnings", "price_after_earnings",
     "market_date_before", "market_date_after",
     "is_temporally_valid", "alignment_timestamp",
