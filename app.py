@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+from itertools import pairwise
 
 import numpy as np
 import pandas as pd
@@ -110,11 +111,13 @@ def decile_text(dec: dict) -> str:
         return ""
     spread, p = dec["top_minus_bottom"] * 100, dec["p_value"]
     if p < 0.05 and spread > 0:
+        means = [d["mean"] for d in dec["by_decile"]]
+        rises = sum(b > a for a, b in pairwise(means))
         return (f"- **A modest economic spread.** Calls in the model's most bullish decile beat "
                 f"the most bearish decile by **{spread:+.2f} pp** of 3-day abnormal return "
-                f"(Welch p = {p:.3f}). It's gross of trading costs, the middle deciles aren't "
-                "monotonic, and it's one test among several, so treat it as suggestive, "
-                "not as a strategy.")
+                f"({fmt_p(p).replace('p', 'Welch p')}). The deciles rise in {rises} of "
+                f"{len(means) - 1} steps. It's gross of trading costs and one test among "
+                "several, so treat it as suggestive, not as a strategy.")
     return (f"- **No reliable economic spread.** Top-minus-bottom decile abnormal return: "
             f"{spread:+.2f} pp (p = {p:.2f}).")
 
@@ -163,21 +166,30 @@ def page_overview():
     aucs = {k: v["pooled"]["auc"] for k, v in evaluation["configs"].items()}
     lr = max(v for k, v in aucs.items() if k.endswith("logreg"))
     xg = max(v for k, v in aucs.items() if k.endswith("xgb"))
-    spread = max(aucs.values()) - min(v for k, v in aucs.items() if k != "financial_xgb")
+    with_text = [v for k, v in aucs.items() if not k.startswith("financial")]
+    spread = max(with_text) - min(with_text)
     complexity = (
         f"- **Model choice barely matters.** Best logistic regression {lr:.3f} vs best XGBoost "
-        f"{xg:.3f}; every reasonable config lands within {spread:.3f} AUC of the others, with "
-        "overlapping confidence intervals. With this little signal, the features set the ceiling, "
-        "not the learner.")
+        f"{xg:.3f}; every config that uses call text lands within {spread:.3f} AUC of the "
+        "others, with overlapping confidence intervals. With this little signal, the features "
+        "set the ceiling, not the learner.")
+    versus = evaluation["comparisons"].get("text_logreg_vs_financial_logreg", {})
+    if versus.get("p_value", 1) < 0.05:
+        language = (f"- **Call language carries more signal than reported financials.** "
+                    f"Text-only AUC {best_text.get('auc', float('nan')):.3f} vs financial-only "
+                    f"{best_fin.get('auc', float('nan')):.3f} ({fmt_p(versus['p_value'])}, "
+                    "paired DeLong test).")
+    else:
+        language = (f"- **Call language holds about as much signal as reported financials.** "
+                    f"Text-only AUC {best_text.get('auc', float('nan')):.3f} vs financial-only "
+                    f"{best_fin.get('auc', float('nan')):.3f}; the difference isn't "
+                    "statistically significant (see the evaluation report).")
     st.markdown(f"""
 - **The signal is real but small.** The selected model (`{selected}`) scores AUC
   **{cfg['auc']:.3f}** on {evaluation['cv']['oof_rows']:,} calls it never trained on; the
   95% CI excludes a coin flip ({fmt_p(cfg['p_value_vs_random'])}). That's consistent with
   how efficient markets are around earnings: there's very little left to predict.
-- **Call language holds about as much signal as reported financials.** Text-only AUC
-  {best_text.get('auc', float('nan')):.3f} vs financial-only
-  {best_fin.get('auc', float('nan')):.3f};
-  the difference isn't statistically significant (see the evaluation report).
+{language}
 {complexity}
 {decile_text(dec)}
 """)
@@ -256,9 +268,10 @@ def show_result(pred):
         st.warning(w)
     c = st.columns(3)
     if pred.percentile is not None:
+        past = f"{evaluation['cv']['oof_rows']:,}" if evaluation else "the"
         c[0].metric("Percentile vs past calls", ordinal(pred.percentile),
-                    help="Where this call's score sits among 3,150 past calls the model was "
-                         "tested on. 90th = more bullish than 90% of them.")
+                    help=f"Where this call's score sits among {past} past "
+                         "calls the model was tested on. 90th = more bullish than 90% of them.")
     c[1].metric("Chance to beat S&P 500", f"{pred.probability:.1%}",
                 help="Calibrated probability that the stock beats the S&P 500 over the next "
                      "3 trading days. It stays close to 50% because the signal is weak.")

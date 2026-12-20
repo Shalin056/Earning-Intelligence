@@ -12,13 +12,13 @@ Pick a sample earnings call, click **Analyze**, and see how the model reads it.
 **Question:** does *how* management talks on an earnings call predict the stock's
 next-3-day return relative to the S&P 500, beyond what the reported financials already say?
 
-**Answer from 3,535 real S&P 500 earnings calls (2021–2025):** a little, but only a little.
-The selected model reaches an out-of-sample **ROC-AUC of 0.539 (95% CI 0.517–0.559)**
+**Answer from 6,156 real S&P 500 earnings calls (2021–2025):** a little, but only a little.
+The selected model reaches an out-of-sample **ROC-AUC of 0.541 (95% CI 0.526–0.556)**
 under walk-forward validation. That's significantly better than a coin flip (p < 0.001), and calls
-in its most bullish decile outperformed the most bearish decile by **+1.73 pp** over 3 days
-(p = 0.001, before trading costs). Call language carries more signal than the reported
-financials (0.538 vs 0.520 AUC), though the gap is only borderline significant once you account
-for testing eight comparisons, and regularised logistic regression beats gradient boosting.
+in its most bullish decile outperformed the most bearish decile by **+2.26 pp** over 3 days
+(p < 0.001, before trading costs). Call language carries clearly more signal than the reported
+financials (text-only 0.552 vs 0.513 AUC; the gap survives a correction for the eight
+comparisons), and gradient boosting does not beat plain logistic regression.
 Both are typical of a market that prices earnings news quickly.
 
 > Personal continuation of a team capstone (FSE 570, Arizona State University, Spring 2026).
@@ -34,7 +34,7 @@ Both are typical of a market that prices earnings news quickly.
 ```
 Hugging Face transcripts ─┐
 yfinance prices ──────────┼─► clean ─► split management vs analyst speech ─► align each call
-quarterly financials ─────┘     to the financials known *before* it and the 3-day price window after it
+SEC EDGAR financials ─────┘     to the financials known *before* it and the 3-day price window after it
                                                    │
          ┌─────────────────────────────────────────┴───────────────────────────┐
          ▼                                  ▼                                  ▼
@@ -56,29 +56,34 @@ All numbers are produced by `python ecrie.py evaluate`; the full report is
 
 | Feature set | Logistic regression | XGBoost |
 |---|---|---|
-| Financial only | 0.520 [0.500, 0.540] | 0.499 [0.479, 0.519] |
-| Text/sentiment only | 0.538 [0.518, 0.558] | 0.525 [0.504, 0.546] |
-| Financial + text | 0.538 [0.517, 0.558] | 0.516 [0.496, 0.537] |
-| + FinBERT embedding (16 PCA comps) | **0.539** [0.517, 0.559] ← *selected* | 0.515 [0.494, 0.536] |
-| + FinBERT embedding (raw 768 dims) | n/a | 0.523 [0.502, 0.544] |
+| Financial only | 0.513 [0.497, 0.528] | 0.516 [0.500, 0.531] |
+| Text/sentiment only | 0.552 [0.538, 0.567] | 0.536 [0.520, 0.550] |
+| Financial + text | 0.547 [0.533, 0.562] | 0.541 [0.526, 0.555] |
+| + FinBERT embedding (16 PCA comps) | 0.545 [0.531, 0.560] | **0.541** [0.526, 0.556] ← *selected* |
+| + FinBERT embedding (raw 768 dims) | n/a | 0.546 [0.529, 0.561] |
 
-*Pooled out-of-fold ROC-AUC [95% bootstrap CI], 5-fold walk-forward CV, 3,150 out-of-fold predictions.*
+*Pooled out-of-fold ROC-AUC [95% bootstrap CI], 5-fold walk-forward CV, 5,559 out-of-fold predictions.*
+
+The selected model comes from a ladder fixed before looking at results (richest feature set first,
+keep the first that clears the gate), so it is not the highest-scoring row. The top rows are
+within each other's confidence intervals.
 
 **What I take from it**
 
-1. **There is a small, statistically real signal.** The selected model's CI excludes 0.5.
-   Adding call language to the financials lifts AUC by +0.018 (paired DeLong p ≈ 0.047).
-   That's one of eight comparisons against the baseline, so after a multiple-testing
-   correction it's borderline, not proven. Financials alone barely beat a coin flip
-   (CI lower bound 0.500).
-2. **Model complexity doesn't help.** XGBoost underperforms logistic regression on every
-   feature set. With this little signal, flexible models fit noise.
+1. **There is a small, statistically real signal, and it comes from the language.** The
+   selected model's CI excludes 0.5. Adding call language to the financials lifts AUC by
+   +0.034 (paired DeLong p < 0.001); text alone does +0.039 (p < 0.001). Seven of the eight
+   comparisons against the financial baseline stay significant after a Bonferroni correction
+   (p < 0.006). Financials alone barely beat a coin flip (CI lower bound 0.497).
+2. **Model complexity doesn't help.** XGBoost does not beat logistic regression on any feature
+   set that includes text (0.536 vs 0.552 on text alone), and on financials alone the two are
+   indistinguishable (p = 0.73). With this little signal, flexible models fit noise.
 3. **A single train/test split is misleading.** On the original project's single chronological
-   70/30 split the two models' confidence intervals overlap almost completely (0.546 vs 0.537),
-   while 5-fold walk-forward CV separates them. One 300-to-1,000-row test window moves AUC by ±0.03
-   on its own, which is why the headline number here is the walk-forward one.
+   70/30 split gives 0.550 [0.524, 0.576] for the selected model against 0.514 [0.488, 0.541] for
+   financials alone: the same story, but from one test window. One window of ~1,000 to 1,800
+   rows moves AUC by ±0.03 on its own, which is why the headline number here is the walk-forward one.
 4. **Raw scores are overconfident.** Calibration on out-of-fold predictions has a slope of
-   ~0.12, so the dashboard shows Platt-calibrated probabilities (which stay near 50%) and
+   ~0.27 (1.0 would be perfect), so the dashboard shows Platt-calibrated probabilities (which stay near 50%) and
    ranks each call against historical calls.
 5. **Data bugs mattered more than model choice.** Fixing the two text-pipeline bugs below
    lifted text-only AUC from 0.526 to 0.534 and the decile spread from +1.11 to +1.47 pp
@@ -152,21 +157,24 @@ pip install -r requirements.txt       # app only (pinned, CPU PyTorch)
 python ecrie.py app                   # dashboard; needs only the committed model bundle
 ```
 
-Rebuilding everything from scratch (network access; about 2 hours, mostly FinBERT on CPU):
+Rebuilding everything from scratch (network access; about 3 hours, mostly FinBERT on CPU):
 
 ```bash
 pip install -r requirements-dev.txt   # app + pipeline + tests
 python ecrie.py list          # all stages
-python ecrie.py collect       # tickers + prices + financials (yfinance), transcripts (Hugging Face)
+python ecrie.py collect       # tickers + prices (yfinance), financials (SEC EDGAR + yfinance), transcripts (Hugging Face)
 python ecrie.py preprocess    # clean, segment speakers, normalise financials, align, quality report
 python ecrie.py features      # FinBERT, Loughran-McDonald, integrate, build target
 python ecrie.py evaluate      # walk-forward CV report -> results/evaluation/
 python ecrie.py agent         # quality gates -> model selection -> models/ecrie_model.joblib
-python -m pytest              # 97 tests; real-data checks skip if data/ is absent
+python -m pytest              # 105 tests; real-data checks skip if data/ is absent
 ruff check .                  # lint (CI runs both)
 ```
 
 Data lives in `data/` (git-ignored; point `ECRIE_DATA_DIR` elsewhere if you like).
+SEC EDGAR is free and needs no key, but it asks every program to identify itself: put
+`ECRIE_SEC_CONTACT=Your Name you@example.com` in a `.env` file in the project folder
+(git-ignored; it is only sent to sec.gov).
 Transcripts come from the public Hugging Face dataset
 [`Bose345/sp500_earnings_transcripts`](https://huggingface.co/datasets/Bose345/sp500_earnings_transcripts)
 and are never committed, except the 8 demo calls in [`samples/`](samples/) (MIT licence).
@@ -207,7 +215,7 @@ docs/HANDBOOK.md            plain-English guide, flowcharts, system design, edge
 samples/                    8 real transcripts for the live demo
 models/ecrie_model.joblib   trained model bundle
 results/                    evaluation report and the agent's latest run
-src/data_collection/        tickers, prices, financial statements, transcript download
+src/data_collection/        tickers, prices, financial statements (SEC EDGAR + yfinance), transcripts
 src/preprocessing/          cleaning, speaker segmentation, normalisation, temporal alignment
 src/features/               FinBERT, Loughran-McDonald/text stats, integration, target
 src/models/pipeline.py      feature groups, leakage guard, model configs, selection ladder
@@ -224,9 +232,14 @@ tests/                      pipeline, statistics, agent routing, inference, edge
 
 - **FinBERT sees one ~510-token window per speaker group** (management, analysts), after
   boilerplate is removed, not the whole transcript. Chunked encoding of every passage is the
-  obvious next step, but it multiplies CPU time (currently ~85 min for 3,535 calls).
+  obvious next step, but it multiplies CPU time (currently ~1.5 s per call on a CPU; results
+  are reused per call, so only new calls are ever recomputed).
 - **Financials:** the dashboard uses each ticker's latest snapshot in the training data, not
-  the filing that was current on the date of a newly pasted call.
+  the filing that was current on the date of a newly pasted call. Statements are matched to a
+  call by quarter-end date; a 10-Q can be filed a few days after the call, but its numbers are
+  in the earnings release made at the call. EDGAR gives the first-reported value, so later
+  restatements never leak in. 10 tickers (e.g. EA, WBD, BK) are not in SEC's ticker list and use
+  Yahoo data only.
 - **Three-day horizon only**, gross of trading costs. Survivorship: current S&P 500 constituents only.
 - Speaker segmentation is rule-based (speaker-turn parsing, with a keyword fallback for
   unstructured text). Spot checks look right, but it isn't validated against hand labels.

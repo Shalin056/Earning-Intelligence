@@ -1,5 +1,5 @@
 {
-  "run_id": "20261219-151418-14eb16",
+  "run_id": "20261220-155716-c04e24",
   "status": "success",
   "rebuild_attempts": 0,
   "use_embeddings": true,
@@ -9,54 +9,45 @@
     "combined_logreg",
     "text_logreg"
   ],
-  "candidate_index": 1,
+  "candidate_index": 0,
   "candidate_results": {
     "full_pca_xgb": {
-      "auc": 0.5145564275168552,
-      "ci_low": 0.49434574650197766,
-      "ci_high": 0.5355193470089863,
-      "p_value_vs_random": 0.08895552223888056,
-      "mean_fold_auc": 0.516352705347055,
-      "std_fold_auc": 0.020876922310427592,
-      "passed_gate": false
-    },
-    "full_pca_logreg": {
-      "auc": 0.5386011335900394,
-      "ci_low": 0.5174940726836313,
-      "ci_high": 0.5590275548566475,
+      "auc": 0.5414093206427458,
+      "ci_low": 0.5263279455772684,
+      "ci_high": 0.5564689154099524,
       "p_value_vs_random": 0.0004997501249375312,
-      "mean_fold_auc": 0.5333259494863494,
-      "std_fold_auc": 0.016796817846203023,
+      "mean_fold_auc": 0.5430792187841234,
+      "std_fold_auc": 0.020653486674092808,
       "passed_gate": true
     }
   },
-  "selected_config": "full_pca_logreg",
+  "selected_config": "full_pca_xgb",
   "data_summary": {
     "ok": true,
     "fixable": true,
-    "rows": 3535,
+    "rows": 6156,
     "tickers": 474,
-    "date_min": "2021-09-13",
+    "date_min": "2021-05-18",
     "date_max": "2025-05-15",
     "reason": null
   },
   "log": [
     {
-      "time": "2026-12-19T15:14:19",
+      "time": "2026-12-20T15:57:18",
       "node": "check_data",
       "decision": "data passed quality gate",
       "details": {
         "ok": true,
         "fixable": true,
-        "rows": 3535,
+        "rows": 6156,
         "tickers": 474,
-        "date_min": "2021-09-13",
+        "date_min": "2021-05-18",
         "date_max": "2025-05-15",
         "reason": null
       }
     },
     {
-      "time": "2026-12-19T15:14:19",
+      "time": "2026-12-20T15:57:18",
       "node": "check_features",
       "decision": "embeddings usable: full candidate ladder",
       "details": {
@@ -71,46 +62,27 @@
       }
     },
     {
-      "time": "2026-12-19T15:14:30",
+      "time": "2026-12-20T15:57:33",
       "node": "evaluate_candidate",
-      "decision": "full_pca_xgb FAILED gate",
+      "decision": "full_pca_xgb PASSED gate",
       "details": {
-        "auc": 0.5146,
-        "ci_low": 0.4943,
-        "ci_high": 0.5355,
+        "auc": 0.5414,
+        "ci_low": 0.5263,
+        "ci_high": 0.5565,
         "threshold": 0.52
       }
     },
     {
-      "time": "2026-12-19T15:14:30",
-      "node": "next_candidate",
-      "decision": "falling back from full_pca_xgb to full_pca_logreg",
-      "details": {
-        "reason": "previous candidate failed the quality gate"
-      }
-    },
-    {
-      "time": "2026-12-19T15:14:37",
-      "node": "evaluate_candidate",
-      "decision": "full_pca_logreg PASSED gate",
-      "details": {
-        "auc": 0.5386,
-        "ci_low": 0.5175,
-        "ci_high": 0.559,
-        "threshold": 0.52
-      }
-    },
-    {
-      "time": "2026-12-19T15:14:38",
+      "time": "2026-12-20T15:57:36",
       "node": "train_final",
-      "decision": "trained full_pca_logreg",
+      "decision": "trained full_pca_xgb",
       "details": {
         "status": "success",
-        "rows": 3535
+        "rows": 6156
       }
     },
     {
-      "time": "2026-12-19T15:14:38",
+      "time": "2026-12-20T15:57:36",
       "node": "report",
       "decision": "run finished: success",
       "details": {}
@@ -121,11 +93,9 @@
     "check_data",
     "check_features",
     "evaluate_candidate",
-    "next_candidate",
-    "evaluate_candidate",
     "train_final",
     "report"
   ],
-  "checkpoints": 9,
+  "checkpoints": 7,
   "resumes": 0
 }

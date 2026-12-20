@@ -23,8 +23,8 @@ then stock analysts ask questions. The stock often moves sharply in the days aft
 sound) predict whether the stock does better or worse than the overall market (the
 S&P 500) over the next 3 trading days?
 
-**The answer from 3,535 real calls:** a little. The model is right more often than a coin
-flip in a statistically reliable way (AUC 0.539, where 0.5 is a coin flip), but the edge
+**The answer from 6,156 real calls:** a little. The model is right more often than a coin
+flip in a statistically reliable way (AUC 0.541, where 0.5 is a coin flip), but the edge
 is small. Markets absorb earnings news quickly, so there isn't much left to predict.
 
 **What makes the project trustworthy** is not the score but the process: no peeking at
@@ -39,7 +39,7 @@ training and for the live demo.
 flowchart TD
     subgraph S1["1. Collect"]
         A1["S&P 500 tickers<br/>+ daily prices<br/>(yfinance)"]
-        A2["Quarterly financial<br/>statements<br/>(yfinance)"]
+        A2["Quarterly financial<br/>statements<br/>(SEC EDGAR)"]
         A3["6,869 call transcripts<br/>(Hugging Face)"]
     end
 
@@ -54,7 +54,7 @@ flowchart TD
     subgraph S3["3. Features"]
         C1["FinBERT<br/>tone + 768-number<br/>meaning vector"]
         C2["Word-list tone<br/>+ text statistics"]
-        C3["Merge into one table<br/>3,535 calls"]
+        C3["Merge into one table<br/>6,156 calls"]
         C4["Target: did the stock<br/>beat the S&P 500<br/>over 3 days?"]
     end
 
@@ -96,7 +96,8 @@ Every stage is one command: `python ecrie.py <stage>`. `python ecrie.py list` sh
 | Step | What it does | Output |
 |---|---|---|
 | `collect-market` | Gets the list of S&P 500 companies and their daily stock prices, plus the S&P 500 index itself. | `data/raw/market/` |
-| `collect-financials` | Gets each company's quarterly income statement, balance sheet and cash-flow statement. | `data/raw/financial/` |
+| `collect-financials` | Gets each company's recent quarterly income statement, balance sheet and cash-flow statement from Yahoo Finance (only the last few quarters, and the older ones are full-year totals). | `data/raw/financial/` |
+| `collect-sec` | Gets every quarterly report a company has filed with the US regulator (SEC EDGAR; free, needs a contact email in `.env`). Quarters are rebuilt from the filings (a quarter = year-to-date minus the previous year-to-date) using the first-reported figures. Yahoo is used only for quarters EDGAR lacks. | `data/raw/financial/sec_financial_features.csv` |
 | `download-transcripts` | Downloads real call transcripts from a public Hugging Face dataset (recent S&P 500 calls). | `data/raw/transcripts/transcripts_full.json` |
 
 **Why:** we need the words (transcripts), the company's numbers (financials), and what the
@@ -111,7 +112,7 @@ Code: [`src/data_collection/`](../src/data_collection/)
 | `clean` | Removes junk such as "this call is being recorded" lines and odd spacing, but keeps one speaker per paragraph. |
 | `segment` | Works out **who is speaking**. Everything managers say (prepared remarks *and* their answers) becomes *management text*; the analysts' questions become *analyst text*. The Q&A starts where the operator hands over to the first analyst. |
 | `normalize` | Computes ratios such as profit margin, debt-to-equity and return on assets from the raw dollar amounts, and carries each company's last known value forward to fill gaps. It does **not** clip or scale anything: those steps learn from the data, so they happen later, inside the model, on each training period only. |
-| `align` | Matches every call to the **latest financial statement published before the call** and to the stock prices **just before and 3 trading days after** it. Calls that can't be matched are dropped (6,869 → 3,535). |
+| `align` | Matches every call to the **latest financial statement published before the call** and to the stock prices **just before and 3 trading days after** it. Calls that can't be matched are dropped (6,869 → 6,156). |
 | `quality` | Writes a report: missing values, a look-ahead check, the spread of returns, and how many calls survived each step. |
 
 **Why align so carefully?** If the model could see a financial report published *after* the
@@ -130,7 +131,7 @@ A model can't read; it needs numbers. Each call becomes one row of about 860 num
 | `integrate` | Joins text features, FinBERT features and the 34 financial numbers into one table. |
 | `target` | Computes the answer we want to predict: the stock's 3-day return **minus** the S&P 500's 3-day return (the "abnormal return"). Label = 1 if positive (the stock beat the market), else 0. About 49% of calls are 1. |
 
-Output: `data/final/final_dataset.csv` (3,535 rows).
+Output: `data/final/final_dataset.csv` (6,156 rows).
 Code: [`src/features/`](../src/features/)
 
 ### Stage 4: Evaluate, choose and train a model
@@ -179,7 +180,7 @@ Code: [`src/evaluation/`](../src/evaluation/), [`src/models/`](../src/models/), 
 
 | Page | What you can do |
 |---|---|
-| 🔎 **Try it** | Pick one of 8 sample calls (or paste / upload your own) and click **Analyze**. You get the call's rank among 3,150 past calls, a calibrated probability, the features that pushed the score up or down, and management's vs analysts' tone. |
+| 🔎 **Try it** | Pick one of 8 sample calls (or paste / upload your own) and click **Analyze**. You get the call's rank among 5,559 past calls, a calibrated probability, the features that pushed the score up or down, and management's vs analysts' tone. |
 | 📊 **Results** | How each model setup scored, with confidence intervals, and what that means. |
 | 📈 **Backtest** | Every past prediction the model made on calls it hadn't seen, filterable by company. |
 | ⚙️ **How it works** | The pipeline and the agent's last run. |
@@ -200,7 +201,7 @@ flowchart LR
         P["ecrie.py pipeline"] --> B[("model bundle<br/>+ results files")]
     end
     B -- "committed to git" --> G["GitHub repo"]
-    G -- "every push" --> CI["GitHub Actions<br/>lint + 97 tests"]
+    G -- "every push" --> CI["GitHub Actions<br/>lint + 105 tests"]
     KA["GitHub Actions<br/>keep-awake, every 6 h"] -- "visits" --> SC
     G -- "auto-redeploy" --> SC["Streamlit Community Cloud"]
     HF["Hugging Face Hub"] -- "FinBERT weights,<br/>downloaded once" --> SC
@@ -260,7 +261,7 @@ about 2.7 GB; the app uses about 0.9 GB.
 | Case | What happens |
 |---|---|
 | Future information in the features | A leakage test fails and the agent stops the run (rebuilding can't fix a code bug). |
-| Financial statement older than 120 days | Kept, but counted and reported as "stale" (586 calls, mostly 2022–2023). |
+| Financial statement older than 120 days | Kept, but counted and reported as "stale" (19 calls now that SEC EDGAR provides true quarterly statements; it was 586 with Yahoo alone). Older than 180 days: dropped (52 calls). |
 | Missing or infinite feature values | Replaced with the training median; extreme values are clipped to the training 1st / 99th percentile. Both are learned from the training period only. |
 | Too few dates for 5 walk-forward folds | Clear error instead of silently empty folds. |
 | A training window where every call has the same outcome | Clear error instead of a crash inside the model. |
@@ -279,7 +280,7 @@ All of these have automated tests in [`tests/`](../tests/).
 | Term | Meaning |
 |---|---|
 | **Abnormal return** | Stock return minus market (S&P 500) return over the same days. Removes "the whole market went up" from the picture. |
-| **AUC** | How well a model ranks winners above losers. 0.5 = coin flip, 1.0 = perfect. 0.539 is small but real. |
+| **AUC** | How well a model ranks winners above losers. 0.5 = coin flip, 1.0 = perfect. 0.541 is small but real. |
 | **Confidence interval (CI)** | The range the true score probably lies in. If the whole range is above 0.5, the signal is unlikely to be luck. |
 | **Walk-forward validation** | Train on the past, test on the next period, step forward. The honest way to test anything time-based. |
 | **Embargo** | A gap between training and test data so overlapping return windows can't leak information. |
